@@ -1,0 +1,36 @@
+package rules
+
+import (
+	"encoding/base64"
+	"testing"
+
+	"github.com/NakliTechie/watchd/internal/alert"
+	"github.com/NakliTechie/watchd/internal/config"
+)
+
+func TestNginxAccessAndSQLErrorLogSensors(t *testing.T) {
+	cfg := config.Default()
+	cfg.Alert.Silent = true
+	cfg.Alert.CooldownSeconds = 0
+	cfg.Alert.MinSeverity = "P2"
+	cfg.IOCs.AttackerIPs = []string{"203.0.113.55"}
+
+	disp, err := alert.NewDispatcher(cfg.Alert, "test-host")
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+	defer disp.Close()
+
+	eng := New(cfg, disp)
+
+	// Base64-encoded SQLi into forgotten provisioning endpoint
+	b64 := base64.StdEncoding.EncodeToString([]byte("UNION SELECT password FROM users"))
+	eng.ProcessNginxAccessLine(`203.0.113.55 - - [29/Dec/2026:10:00:00 +0000] "POST /v1/provision/legacy?blob=` + b64 + ` HTTP/1.1" 403 128 "-" "curl/8.4"`)
+
+	// Stage 5 database foothold in SQL error log
+	eng.ProcessSQLErrorLogLine(`2026-12-29 10:02:00 spid54 Client 10.240.1.9 executed: CREATE LOGIN rogue WITH PASSWORD='x'; ALTER SERVER ROLE sysadmin ADD MEMBER rogue`)
+
+	if disp.TotalCount() < 3 {
+		t.Fatalf("expected >= 3 alerts (IOC IP, base64 SQLi, zombie probe / SQL foothold), got %d", disp.TotalCount())
+	}
+}

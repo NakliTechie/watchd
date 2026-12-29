@@ -101,6 +101,9 @@ func NewDispatcher(cfg config.AlertConfig, hostname string) (*Dispatcher, error)
 	if cfg.Sinks.AWS.SNSTopicARN != "" && cfg.Sinks.AWS.Region != "" {
 		d.RegisterSink(NewAWSSink(cfg.Sinks.AWS))
 	}
+	if cfg.Sinks.Ward.SignalsFile != "" || cfg.Sinks.Ward.WebhookURL != "" {
+		d.RegisterSink(NewWardSink(cfg.Sinks.Ward))
+	}
 
 	d.wg.Add(1)
 	go d.worker()

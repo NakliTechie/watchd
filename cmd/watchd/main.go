@@ -21,6 +21,7 @@ import (
 	"github.com/NakliTechie/watchd/internal/config"
 	"github.com/NakliTechie/watchd/internal/dbmon"
 	"github.com/NakliTechie/watchd/internal/hostmon"
+	"github.com/NakliTechie/watchd/internal/hunt"
 	"github.com/NakliTechie/watchd/internal/rules"
 	"github.com/NakliTechie/watchd/internal/tailer"
 )
@@ -56,6 +57,8 @@ func main() {
 		cmdRun(os.Args[2:])
 	case "scan":
 		cmdScan(os.Args[2:])
+	case "hunt":
+		cmdHunt(os.Args[2:])
 	case "validate":
 		cmdValidate(os.Args[2:])
 	case "test-alert":
@@ -80,7 +83,8 @@ func printUsage() {
 
 Usage:
   watchd run        -config <path> [-rules <dir>] [-silent]
-  watchd scan       -file <path> [-stdin] -type <http_json|audit_delim|audit_csv|mysql_slow|smtp|ssh_auth> [-config <path>] [-rules <dir>] [-notify]
+  watchd scan       -file <path> [-stdin] -type <http_json|nginx_access|sql_errorlog|audit_delim|audit_csv|mysql_slow|smtp|ssh_auth> [-config <path>] [-rules <dir>] [-notify]
+  watchd hunt       -indicators <json|csv> [-json] [-ward-signals <jsonl>] <path...>
   watchd validate   -config <path> [-rules <dir>]
   watchd test-alert -config <path> [-severity <P0|P1|P2>]
   watchd reload     [-config <path>] [-pidfile <path>]
@@ -437,8 +441,63 @@ func cmdStatus(args []string) {
 	fmt.Println(string(b))
 }
 
+func cmdHunt(args []string) {
+	fs := flag.NewFlagSet("hunt", flag.ExitOnError)
+	indPath := fs.String("indicators", "", "Path to outpace-compatible indicators.json or indicators.csv")
+	asJSON := fs.Bool("json", false, "Emit machine-readable JSON report")
+	wardSignals := fs.String("ward-signals", "", "Optional Ward watchd-signals.jsonl path to emit PRIMARY hits")
+	_ = fs.Parse(args)
+
+	if *indPath == "" || fs.NArg() == 0 {
+		fmt.Fprintln(os.Stderr, "usage: watchd hunt -indicators <json|csv> [-json] [-ward-signals <jsonl>] <path...>")
+		os.Exit(2)
+	}
+	inds, err := hunt.LoadIndicators(*indPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to load indicators: %v\n", err)
+		os.Exit(2)
+	}
+	rep := hunt.Run(fs.Args(), inds)
+
+	if *wardSignals != "" && rep.PrimaryHits > 0 {
+		sink := alert.NewWardSink(config.WardSinkCfg{SignalsFile: *wardSignals})
+		for _, h := range rep.Hits {
+			if h.Classification != "PRIMARY" {
+				continue
+			}
+			_ = sink.Send(context.Background(), alert.Event{
+				RuleID:   "HUNT-IOC-PRIMARY",
+				Severity: "P0",
+				Verdict:  "CONFIRMED_HOSTILE",
+				Title:    fmt.Sprintf("Offline IOC PRIMARY hit (%s x%d in %s)", h.Indicator, h.Count, h.File),
+				Meta:     map[string]string{"asset": h.File, "ip": h.Indicator},
+			})
+		}
+	}
+
+	if *asJSON {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		fmt.Printf("watchd hunt: files_read=%d primary=%d context=%d embedded_only=%d not_read=%d\n",
+			rep.FilesRead, rep.PrimaryHits, rep.ContextHits, rep.EmbeddedOnly, len(rep.NotRead))
+		for _, h := range rep.Hits {
+			fmt.Printf("  %-13s %-24s count=%d file=%s first=%s last=%s\n",
+				h.Classification, h.Indicator, h.Count, h.File, h.FirstSeen, h.LastSeen)
+		}
+		for _, nr := range rep.NotRead {
+			fmt.Printf("  NOT_READ      %s\n", nr)
+		}
+	}
+	os.Exit(rep.ExitCode)
+}
+
 func routeHandler(logType string, eng *rules.Engine, dbm *dbmon.Monitor) func(string) {
 	switch logType {
+	case "nginx_access":
+		return eng.ProcessNginxAccessLine
+	case "sql_errorlog":
+		return eng.ProcessSQLErrorLogLine
 	case "audit_delim":
 		return eng.ProcessAuditDelimLine
 	case "audit_csv":

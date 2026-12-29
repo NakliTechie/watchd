@@ -51,6 +51,13 @@ type AlertSinksCfg struct {
 	SMS   SMSSinkCfg   `json:"sms"`
 	GCP   GCPSinkCfg   `json:"gcp"`
 	AWS   AWSSinkCfg   `json:"aws"`
+	Ward  WardSinkCfg  `json:"ward"`
+}
+
+type WardSinkCfg struct {
+	SignalsFile    string `json:"signals_file"`
+	WebhookURL     string `json:"webhook_url"`
+	BearerTokenEnv string `json:"bearer_token_env"`
 }
 
 type SlackSinkCfg struct {
@@ -164,12 +171,14 @@ type HostMonitorCfg struct {
 }
 
 var validLogTypes = map[string]bool{
-	"http_json":   true,
-	"audit_delim": true,
-	"audit_csv":   true,
-	"mysql_slow":  true,
-	"smtp":        true,
-	"ssh_auth":    true,
+	"http_json":    true,
+	"nginx_access": true,
+	"sql_errorlog": true,
+	"audit_delim":  true,
+	"audit_csv":    true,
+	"mysql_slow":   true,
+	"smtp":         true,
+	"ssh_auth":     true,
 }
 
 func Default() *Config {
