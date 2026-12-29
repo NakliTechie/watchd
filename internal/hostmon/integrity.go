@@ -366,10 +366,10 @@ func (m *Monitor) ScanProcMemScraping(procRoot string, protectedProcs []string) 
 // ScanCloudMetadataTheft implements HOST-08: detects non-system processes querying 169.254.169.254
 // or metadata.google.internal for cloud instance OAuth/IAM tokens.
 func (m *Monitor) ScanCloudMetadataTheft(procRoot string) {
-	entries, err := os.ReadDir(procRoot)
-	if err != nil {
-		return
-	}
+	m.scanCloudMetadataSnap(procRoot, snapshotProcs(procRoot))
+}
+
+func (m *Monitor) scanCloudMetadataSnap(procRoot string, snap []procEntry) {
 	allowComms := map[string]bool{
 		"google_guest_ag": true,
 		"google_osconfig": true,
@@ -378,35 +378,24 @@ func (m *Monitor) ScanCloudMetadataTheft(procRoot string) {
 		"amazon-ssm-agen": true,
 		"cloud-init":      true,
 	}
-	myPID := strconv.Itoa(os.Getpid())
-	for _, e := range entries {
-		if !e.IsDir() || !isDigits(e.Name()) {
+	for _, p := range snap {
+		if p.cmdline == "" {
 			continue
 		}
-		pid := e.Name()
-		if pid == myPID {
-			continue
-		}
-		commB, _ := os.ReadFile(filepath.Join(procRoot, pid, "comm"))
-		comm := strings.ToLower(strings.TrimSpace(string(commB)))
+		comm := strings.ToLower(p.comm)
 		if allowComms[comm] {
-			if exe, err := os.Readlink(filepath.Join(procRoot, pid, "exe")); err == nil && isSystemBinaryPath(exe) {
+			if exe, err := os.Readlink(filepath.Join(procRoot, p.pid, "exe")); err == nil && isSystemBinaryPath(exe) {
 				continue
 			}
 		}
-		cmdB, err := os.ReadFile(filepath.Join(procRoot, pid, "cmdline"))
-		if err != nil || len(cmdB) == 0 {
-			continue
-		}
-		cmdline := strings.TrimSpace(strings.ReplaceAll(string(cmdB), "\x00", " "))
-		low := strings.ToLower(cmdline)
+		low := strings.ToLower(p.cmdline)
 		if strings.Contains(low, "169.254.169.254") || strings.Contains(low, "metadata.google.internal") {
 			m.disp.Emit(alert.Event{
 				RuleID:   "HOST-08",
 				Severity: "P0",
 				Title:    "Cloud Metadata Token Theft Attempt (169.254.169.254)",
-				Details:  fmt.Sprintf("pid=%s comm=%s queried cloud metadata endpoint", pid, comm),
-				DedupKey: "meta|" + comm + "|" + pid,
+				Details:  fmt.Sprintf("pid=%s comm=%s queried cloud metadata endpoint", p.pid, comm),
+				DedupKey: "meta|" + comm + "|" + p.pid,
 			})
 		}
 	}
@@ -478,14 +467,20 @@ func isDigits(s string) bool {
 	return true
 }
 
-// walkProcs iterates numeric PID directories under procRoot, skipping only watchd's own PID,
-// and invokes fn with the PID, trimmed comm, and NUL-normalized cmdline.
-func walkProcs(procRoot string, fn func(pid, comm, cmdline string)) {
+type procEntry struct {
+	pid     string
+	comm    string
+	cmdline string
+}
+
+// snapshotProcs reads numeric PID directories under procRoot once, skipping watchd's own PID.
+func snapshotProcs(procRoot string) []procEntry {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return
+		return nil
 	}
 	myPID := strconv.Itoa(os.Getpid())
+	out := make([]procEntry, 0, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() || !isDigits(e.Name()) {
 			continue
@@ -501,6 +496,15 @@ func walkProcs(procRoot string, fn func(pid, comm, cmdline string)) {
 		comm := strings.TrimSpace(string(commB))
 		cmdB, _ := os.ReadFile(filepath.Join(procRoot, pid, "cmdline"))
 		cmdline := strings.TrimSpace(strings.ReplaceAll(string(cmdB), "\x00", " "))
-		fn(pid, comm, cmdline)
+		out = append(out, procEntry{pid: pid, comm: comm, cmdline: cmdline})
+	}
+	return out
+}
+
+// walkProcs iterates numeric PID directories under procRoot, skipping only watchd's own PID,
+// and invokes fn with the PID, trimmed comm, and NUL-normalized cmdline.
+func walkProcs(procRoot string, fn func(pid, comm, cmdline string)) {
+	for _, p := range snapshotProcs(procRoot) {
+		fn(p.pid, p.comm, p.cmdline)
 	}
 }

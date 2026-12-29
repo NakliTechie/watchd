@@ -19,6 +19,10 @@ var (
 // ScanKernelNetForwarding implements HOST-22: detects runtime kernel IP forwarding activation
 // (/proc/sys/net/ipv4/ip_forward 0 -> 1), rp_filter disabling (1/2 -> 0), and live sysctl/iptables/nft NAT spoofing commands.
 func (m *Monitor) ScanKernelNetForwarding(procRoot string) {
+	m.scanKernelNetForwardingSnap(procRoot, snapshotProcs(procRoot))
+}
+
+func (m *Monitor) scanKernelNetForwardingSnap(procRoot string, snap []procEntry) {
 	// 1. Live /proc/sys/net/ipv4 baseline diff (avoids false positives on hosts booted as routers/Docker hosts)
 	ipFwdPath := filepath.Join(procRoot, "sys", "net", "ipv4", "ip_forward")
 	ipFwdVal := ""
@@ -73,20 +77,20 @@ func (m *Monitor) ScanKernelNetForwarding(procRoot string) {
 	m.mu.Unlock()
 
 	// 2. Live process inspection for sysctl / iptables NAT / nft NAT commands
-	walkProcs(procRoot, func(pid, comm, cmdline string) {
-		if cmdline == "" {
-			return
+	for _, p := range snap {
+		if p.cmdline == "" {
+			continue
 		}
-		lowComm := strings.ToLower(comm)
-		if reSysctlForwardSpoof.MatchString(cmdline) || reIPTablesNAT.MatchString(cmdline) || reNFTNat.MatchString(cmdline) {
+		lowComm := strings.ToLower(p.comm)
+		if reSysctlForwardSpoof.MatchString(p.cmdline) || reIPTablesNAT.MatchString(p.cmdline) || reNFTNat.MatchString(p.cmdline) {
 			m.disp.Emit(alert.Event{
 				RuleID:   "HOST-22",
 				Severity: "P0",
 				Title:    "Runtime IP Forwarding / NAT Spoofing Command Detected",
-				Details:  fmt.Sprintf("pid=%s comm=%s modified kernel forwarding, rp_filter, or NAT rules", pid, lowComm),
-				DedupKey: "kern-nat-cmd|" + lowComm + "|" + pid,
-				Meta:     map[string]string{"asset": "proc:" + lowComm, "pid": pid},
+				Details:  fmt.Sprintf("pid=%s comm=%s modified kernel forwarding, rp_filter, or NAT rules", p.pid, lowComm),
+				DedupKey: "kern-nat-cmd|" + lowComm + "|" + p.pid,
+				Meta:     map[string]string{"asset": "proc:" + lowComm, "pid": p.pid},
 			})
 		}
-	})
+	}
 }

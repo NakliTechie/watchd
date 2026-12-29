@@ -98,21 +98,26 @@ func (m *Monitor) runIntegrityChecks() {
 	if m.cfg.WatchMemoryScraping {
 		m.ScanProcMemScraping("/proc", m.cfg.ProtectedProcs)
 	}
+	needProcSnap := m.cfg.WatchCloudMetadata || m.cfg.WatchAgenticProcs || m.cfg.WatchLocalLLMServers || m.cfg.WatchCloudExfil || m.cfg.WatchKernelNetForwarding
+	var snap []procEntry
+	if needProcSnap {
+		snap = snapshotProcs("/proc")
+	}
 	if m.cfg.WatchCloudMetadata {
-		m.ScanCloudMetadataTheft("/proc")
+		m.scanCloudMetadataSnap("/proc", snap)
 	}
 	if m.cfg.WatchAgenticProcs || m.cfg.WatchLocalLLMServers {
-		m.ScanAgenticProcs("/proc")
+		m.scanAgenticProcsSnap("/proc", snap)
 	}
 	if m.cfg.WatchAgenticProcs {
 		m.ScanProcSocketAnomalies("/proc", time.Now())
 	}
 	if m.cfg.WatchCloudExfil {
-		m.ScanCloudExfilProcs("/proc")
+		m.scanCloudExfilProcsSnap("/proc", snap)
 		m.ScanCloudCredFiles(m.cfg.CloudCredGlobs)
 	}
 	if m.cfg.WatchKernelNetForwarding {
-		m.ScanKernelNetForwarding("/proc")
+		m.scanKernelNetForwardingSnap("/proc", snap)
 	}
 }
 

@@ -65,16 +65,20 @@ var (
 
 // ScanAgenticProcs walks procRoot (/proc) and applies ShroudCloud Linux process-creation rules HOST-09..15, HOST-18.
 func (m *Monitor) ScanAgenticProcs(procRoot string) {
-	walkProcs(procRoot, func(pid, comm, cmdline string) {
-		if cmdline == "" {
-			return
+	m.scanAgenticProcsSnap(procRoot, snapshotProcs(procRoot))
+}
+
+func (m *Monitor) scanAgenticProcsSnap(procRoot string, snap []procEntry) {
+	for _, p := range snap {
+		if p.cmdline == "" {
+			continue
 		}
 		parentCmd := ""
-		if comm == "crontab" {
-			parentCmd = readParentCmdline(procRoot, pid)
+		if p.comm == "crontab" {
+			parentCmd = readParentCmdline(procRoot, p.pid)
 		}
-		m.EvaluateAgenticProcess(pid, comm, cmdline, parentCmd)
-	})
+		m.EvaluateAgenticProcess(p.pid, p.comm, p.cmdline, parentCmd)
+	}
 }
 
 // EvaluateAgenticProcess evaluates a single process (comm, cmdline, optional parentCmd) against HOST-09..15.
