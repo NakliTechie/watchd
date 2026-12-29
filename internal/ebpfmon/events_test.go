@@ -16,7 +16,7 @@ func TestEmbeddedBPFSpecValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSpec failed on embedded watchd_sensors_bpfel.o: %v", err)
 	}
-	for _, prog := range []string{"handle_execve", "handle_connect"} {
+	for _, prog := range []string{"handle_execve", "handle_connect", "handle_finit_module", "handle_bpf", "handle_ptrace", "handle_socket"} {
 		if _, ok := spec.Programs[prog]; !ok {
 			t.Fatalf("missing expected BPF program %q in embedded ELF", prog)
 		}
@@ -92,9 +92,24 @@ func TestDispatchExecAndConnectEvents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// 6. Kernel-level IMDS connect (HOST-30) + memfd exec (HOST-23) + BPF_PROG_LOAD (HOST-26)
+	if err := DispatchRecord(hm, encodeConnectRecord(920, 0, "python3", "169.254.169.254", 80), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := DispatchRecord(hm, encodeExecRecord(921, 0, "mem", "memfd:stage", []string{"memfd:stage"}), now); err != nil {
+		t.Fatal(err)
+	}
+	bpfRec := make([]byte, simpleEventSize)
+	binary.LittleEndian.PutUint32(bpfRec[0:4], EventKindBPFLoad)
+	binary.LittleEndian.PutUint32(bpfRec[4:8], 922)
+	binary.LittleEndian.PutUint32(bpfRec[12:16], 5)
+	copy(bpfRec[20:20+commLen], "rootkit")
+	if err := DispatchRecord(hm, bpfRec, now); err != nil {
+		t.Fatal(err)
+	}
 
-	// Expect 5 alerts: HOST-12, HOST-22, HOST-19, HOST-16, HOST-17
-	if got := disp.TotalCount(); got != 5 {
-		t.Fatalf("expected 5 real-time eBPF alerts, got %d", got)
+	// Expect 8 alerts: HOST-12, HOST-22, HOST-19, HOST-16, HOST-17, HOST-30, HOST-23, HOST-26
+	if got := disp.TotalCount(); got != 8 {
+		t.Fatalf("expected 8 real-time eBPF alerts, got %d", got)
 	}
 }

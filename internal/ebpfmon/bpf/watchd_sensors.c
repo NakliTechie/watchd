@@ -1,11 +1,11 @@
 //go:build ignore
 
 // watchd_sensors.c — minimal CO-RE eBPF sensors for Linux >= 5.8 (x86_64 & arm64).
-// Hooks stable syscall tracepoints (sys_enter_execve, sys_enter_connect) and streams
-// compact fixed-size records over a BPF ring buffer to the Go userspace bridge.
+// Hooks stable syscall tracepoints and streams compact fixed-size records over a BPF ring buffer.
+// High-volume syscalls (bpf, ptrace, socket) are filtered in-kernel so normal traffic creates zero ringbuf load.
 //
 // Build:
-//   clang -O2 -g -target bpf -c watchd_sensors.c -o watchd_sensors_bpfel.o
+//   clang -O2 -g -target bpfel -Wall -Wextra -Wno-unused-variable -c watchd_sensors.c -o watchd_sensors_bpfel.o
 
 typedef unsigned char __u8;
 typedef unsigned short __u16;
@@ -19,9 +19,20 @@ typedef signed long long __s64;
 
 #define BPF_MAP_TYPE_RINGBUF 27
 #define AF_INET 2
+#define AF_PACKET 17
+
+#define BPF_PROG_LOAD 5
+#define PTRACE_POKETEXT 4
+#define PTRACE_POKEDATA 5
+#define PTRACE_ATTACH 16
+#define PTRACE_SEIZE 0x4206
 
 #define EVENT_EXEC 1
 #define EVENT_CONNECT 2
+#define EVENT_MODULE_LOAD 3
+#define EVENT_BPF_LOAD 4
+#define EVENT_PTRACE 5
+#define EVENT_RAW_SOCKET 6
 
 #define COMM_LEN 16
 #define PATH_LEN 128
@@ -43,7 +54,6 @@ struct {
 	__uint(max_entries, 1 << 20); // 1 MiB ring buffer
 } events SEC(".maps");
 
-// Shared header + union-free flat structs so Go decodes with zero reflection.
 struct exec_event {
 	__u32 kind; // EVENT_EXEC (1)
 	__u32 pid;
@@ -64,7 +74,16 @@ struct connect_event {
 	char comm[COMM_LEN];
 };
 
-// Stable tracepoint format: /sys/kernel/debug/tracing/events/syscalls/sys_enter_execve/format
+// Compact 36-byte event shared by EVENT_MODULE_LOAD, EVENT_BPF_LOAD, EVENT_PTRACE, EVENT_RAW_SOCKET.
+struct simple_event {
+	__u32 kind;
+	__u32 pid;
+	__u32 uid;
+	__u32 arg0; // cmd / request / family
+	__u32 arg1; // target_pid / socket type / flags
+	char comm[COMM_LEN];
+};
+
 struct sys_enter_execve_ctx {
 	__u64 unused;
 	__s64 syscall_nr;
@@ -73,7 +92,6 @@ struct sys_enter_execve_ctx {
 	const char *const *envp;
 };
 
-// Stable tracepoint format: /sys/kernel/debug/tracing/events/syscalls/sys_enter_connect/format
 struct sys_enter_connect_ctx {
 	__u64 unused;
 	__s64 syscall_nr;
@@ -82,11 +100,58 @@ struct sys_enter_connect_ctx {
 	__u64 addrlen;
 };
 
+struct sys_enter_finit_module_ctx {
+	__u64 unused;
+	__s64 syscall_nr;
+	__u64 fd;
+	const char *uargs;
+	__u64 flags;
+};
+
+struct sys_enter_bpf_ctx {
+	__u64 unused;
+	__s64 syscall_nr;
+	__u64 cmd;
+	const void *uattr;
+	__u64 size;
+};
+
+struct sys_enter_ptrace_ctx {
+	__u64 unused;
+	__s64 syscall_nr;
+	__u64 request;
+	__u64 pid;
+	__u64 addr;
+	__u64 data;
+};
+
+struct sys_enter_socket_ctx {
+	__u64 unused;
+	__s64 syscall_nr;
+	__u64 family;
+	__u64 type;
+	__u64 protocol;
+};
+
 struct sockaddr_in_min {
 	__u16 sin_family;
 	__u16 sin_port;
 	__u32 sin_addr;
 };
+
+static __inline void emit_simple(__u32 kind, __u32 arg0, __u32 arg1) {
+	struct simple_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
+	if (!ev) {
+		return;
+	}
+	ev->kind = kind;
+	ev->pid = (__u32)(bpf_get_current_pid_tgid() >> 32);
+	ev->uid = (__u32)(bpf_get_current_uid_gid() & 0xFFFFFFFF);
+	ev->arg0 = arg0;
+	ev->arg1 = arg1;
+	bpf_get_current_comm(ev->comm, sizeof(ev->comm));
+	bpf_ringbuf_submit(ev, 0);
+}
 
 SEC("tracepoint/syscalls/sys_enter_execve")
 int handle_execve(struct sys_enter_execve_ctx *ctx) {
@@ -147,6 +212,40 @@ int handle_connect(struct sys_enter_connect_ctx *ctx) {
 	bpf_get_current_comm(ev->comm, sizeof(ev->comm));
 
 	bpf_ringbuf_submit(ev, 0);
+	return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_finit_module")
+int handle_finit_module(struct sys_enter_finit_module_ctx *ctx) {
+	emit_simple(EVENT_MODULE_LOAD, (__u32)ctx->flags, 0);
+	return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_bpf")
+int handle_bpf(struct sys_enter_bpf_ctx *ctx) {
+	if (ctx->cmd != BPF_PROG_LOAD) {
+		return 0;
+	}
+	emit_simple(EVENT_BPF_LOAD, (__u32)ctx->cmd, 0);
+	return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_ptrace")
+int handle_ptrace(struct sys_enter_ptrace_ctx *ctx) {
+	__u64 req = ctx->request;
+	if (req != PTRACE_ATTACH && req != PTRACE_SEIZE && req != PTRACE_POKETEXT && req != PTRACE_POKEDATA) {
+		return 0;
+	}
+	emit_simple(EVENT_PTRACE, (__u32)req, (__u32)ctx->pid);
+	return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_socket")
+int handle_socket(struct sys_enter_socket_ctx *ctx) {
+	if (ctx->family != AF_PACKET) {
+		return 0;
+	}
+	emit_simple(EVENT_RAW_SOCKET, (__u32)ctx->family, (__u32)ctx->type);
 	return 0;
 }
 

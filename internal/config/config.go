@@ -144,6 +144,7 @@ type ThresholdsCfg struct {
 	SMTPUsersPerIPPer1h       int `json:"smtp_users_per_ip_per_1h"`
 	SSHAuthFailsPer5m         int `json:"ssh_auth_fails_per_5m"`
 	MaxWindowMapEntries       int `json:"max_window_map_entries"`
+	Nginx4xxBurstPerMin       int `json:"nginx_4xx_burst_per_min"`
 }
 
 type DBMonitorCfg struct {
@@ -189,6 +190,9 @@ type HostMonitorCfg struct {
 	CloudCredGlobs           []string `json:"cloud_cred_globs"`
 	WatchKernelNetForwarding bool     `json:"watch_kernel_net_forwarding"`
 	EnableEBPF               bool     `json:"enable_ebpf"`
+	WatchSystemFIM           bool     `json:"watch_system_fim"`
+	SystemFIMGlobs           []string `json:"system_fim_globs"`
+	DeletedExeAllowlist      []string `json:"deleted_exe_allowlist"`
 }
 
 var validLogTypes = map[string]bool{
@@ -200,6 +204,7 @@ var validLogTypes = map[string]bool{
 	"mysql_slow":   true,
 	"smtp":         true,
 	"ssh_auth":     true,
+	"syslog":       true,
 }
 
 func Default() *Config {
@@ -234,6 +239,7 @@ func Default() *Config {
 			SMTPUsersPerIPPer1h:       5,
 			SSHAuthFailsPer5m:         15,
 			MaxWindowMapEntries:       10000,
+			Nginx4xxBurstPerMin:       30,
 		},
 		DBMonitor: DBMonitorCfg{
 			Enabled:             false,
@@ -287,6 +293,15 @@ func Default() *Config {
 				"/home/*/.s3cfg",
 				"/root/.mc/config.json",
 				"/home/*/.mc/config.json",
+			},
+			WatchSystemFIM: true,
+			SystemFIMGlobs: []string{
+				"/etc/ld.so.preload",
+				"/etc/sudoers",
+				"/etc/sudoers.d/*",
+				"/etc/pam.d/*",
+				"/etc/systemd/system/*.service",
+				"/etc/shadow",
 			},
 		},
 		SelfDefense: SelfDefenseCfg{

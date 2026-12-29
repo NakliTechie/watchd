@@ -108,6 +108,7 @@ func (m *Monitor) runIntegrityChecks() {
 	}
 	if m.cfg.WatchAgenticProcs || m.cfg.WatchLocalLLMServers {
 		m.scanAgenticProcsSnap("/proc", snap)
+		m.ScanV12ProcsSnap("/proc", snap)
 	}
 	if m.cfg.WatchAgenticProcs {
 		m.ScanProcSocketAnomalies("/proc", time.Now())
@@ -118,6 +119,9 @@ func (m *Monitor) runIntegrityChecks() {
 	}
 	if m.cfg.WatchKernelNetForwarding {
 		m.scanKernelNetForwardingSnap("/proc", snap)
+	}
+	if m.cfg.WatchSystemFIM {
+		m.ScanSystemPersistenceFIM(m.cfg.SystemFIMGlobs)
 	}
 }
 

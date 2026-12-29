@@ -23,8 +23,12 @@ var embeddedBPFObj []byte
 var ErrUnsupportedOS = errors.New("eBPF sensors require Linux >= 5.8")
 
 const (
-	EventKindExec    uint32 = 1
-	EventKindConnect uint32 = 2
+	EventKindExec       uint32 = 1
+	EventKindConnect    uint32 = 2
+	EventKindModuleLoad uint32 = 3
+	EventKindBPFLoad    uint32 = 4
+	EventKindPtrace     uint32 = 5
+	EventKindRawSocket  uint32 = 6
 
 	commLen      = 16
 	pathLen      = 128
@@ -33,7 +37,18 @@ const (
 
 	execEventSize    = 16 + commLen + pathLen + (argvMaxSlots * argvSlotLen) // 480 bytes
 	connectEventSize = 20 + commLen                                          // 36 bytes
+	simpleEventSize  = 20 + commLen                                          // 36 bytes
 )
+
+// SimpleEvent is the decoded kernel record for finit_module, BPF_PROG_LOAD, ptrace, and AF_PACKET.
+type SimpleEvent struct {
+	Kind uint32
+	PID  uint32
+	UID  uint32
+	Arg0 uint32
+	Arg1 uint32
+	Comm string
+}
 
 // ExecEvent is the decoded kernel sys_enter_execve ringbuf record.
 type ExecEvent struct {
@@ -111,6 +126,19 @@ func DecodeRecord(raw []byte) (any, error) {
 		}
 		return ev, nil
 
+	case EventKindModuleLoad, EventKindBPFLoad, EventKindPtrace, EventKindRawSocket:
+		if len(raw) < simpleEventSize {
+			return nil, fmt.Errorf("short simple_event (%d < %d)", len(raw), simpleEventSize)
+		}
+		return &SimpleEvent{
+			Kind: kind,
+			PID:  binary.LittleEndian.Uint32(raw[4:8]),
+			UID:  binary.LittleEndian.Uint32(raw[8:12]),
+			Arg0: binary.LittleEndian.Uint32(raw[12:16]),
+			Arg1: binary.LittleEndian.Uint32(raw[16:20]),
+			Comm: cString(raw[20 : 20+commLen]),
+		}, nil
+
 	default:
 		return nil, fmt.Errorf("unknown bpf event kind %d", kind)
 	}
@@ -137,9 +165,15 @@ func DispatchRecord(hm *hostmon.Monitor, raw []byte, now time.Time) error {
 		if cmdline == "" {
 			cmdline = ev.Filename
 		}
+		parentComm := ""
+		switch strings.ToLower(comm) {
+		case "sh", "bash", "dash", "ash", "zsh":
+			parentComm = hostmon.ReadParentComm("/proc", pidStr)
+		}
 		hm.EvaluateAgenticProcess(pidStr, comm, cmdline, "")
 		hm.EvaluateCloudExfilProcess(pidStr, comm, cmdline, ev.Filename, "")
 		hm.EvaluateKernelNetCmd(pidStr, comm, cmdline)
+		hm.EvaluateV12ExecProcess(pidStr, comm, parentComm, ev.Filename, cmdline)
 
 	case *ConnectEvent:
 		if ev.PID == myPID {
@@ -147,6 +181,13 @@ func DispatchRecord(hm *hostmon.Monitor, raw []byte, now time.Time) error {
 		}
 		pidStr := strconv.FormatUint(uint64(ev.PID), 10)
 		hm.EvaluateOutboundConnect(pidStr, ev.Comm, ev.DstIP, ev.DstPort, now)
+
+	case *SimpleEvent:
+		if ev.PID == myPID {
+			return nil
+		}
+		pidStr := strconv.FormatUint(uint64(ev.PID), 10)
+		hm.EvaluateKernelEvent(ev.Kind, pidStr, ev.Comm, ev.Arg0, ev.Arg1)
 	}
 	return nil
 }

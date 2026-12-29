@@ -50,6 +50,30 @@ func Run(ctx context.Context, hm *hostmon.Monitor) error {
 	}
 	defer tpConn.Close()
 
+	// Optional low-frequency kernel sensors (best-effort attach so locked-down kernels still run execve + connect)
+	optionalHooks := []struct {
+		tp   string
+		prog string
+	}{
+		{"sys_enter_finit_module", "handle_finit_module"},
+		{"sys_enter_bpf", "handle_bpf"},
+		{"sys_enter_ptrace", "handle_ptrace"},
+		{"sys_enter_socket", "handle_socket"},
+	}
+	var extraLinks []link.Link
+	defer func() {
+		for _, l := range extraLinks {
+			_ = l.Close()
+		}
+	}()
+	for _, oh := range optionalHooks {
+		if p := coll.Programs[oh.prog]; p != nil {
+			if l, err := link.Tracepoint("syscalls", oh.tp, p, nil); err == nil {
+				extraLinks = append(extraLinks, l)
+			}
+		}
+	}
+
 	rd, err := ringbuf.NewReader(eventsMap)
 	if err != nil {
 		return fmt.Errorf("open ringbuf reader: %w", err)

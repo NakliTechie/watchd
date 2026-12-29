@@ -1,0 +1,311 @@
+package hostmon
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/atrium-solutions/watchd/internal/alert"
+)
+
+// v1.2.0 detection patterns (HOST-23..30) derived from Falco, Tetragon, Tracee, Sigma, and Wazuh.
+var (
+	reMemfdPath      = regexp.MustCompile(`^(?:memfd:|/proc/(?:self|[0-9]+)/fd/[0-9]+)`)
+	reModLoadCmd     = regexp.MustCompile(`(?i)(?:^|[ /\t])(?:insmod|modprobe)\s+`)
+	reContainerEsc   = regexp.MustCompile(`(?i)(?:release_agent|/var/run/docker\.sock|/run/containerd/containerd\.sock|\bnsenter\b[^\n]*-t\s*1\b|\bdebugfs\b)`)
+	reLogClearCmd    = regexp.MustCompile(`(?i)(?:truncate\s+-s\s*0\s+/var/log/|>\s*/var/log/|shred\b[^\n]*/var/log/|\bhistory\s+-c\b)`)
+	webDBParentComms = map[string]bool{
+		"nginx":    true,
+		"apache2":  true,
+		"httpd":    true,
+		"php-fpm":  true,
+		"caddy":    true,
+		"gunicorn": true,
+		"uvicorn":  true,
+		"mysqld":   true,
+		"mariadbd": true,
+		"postgres": true,
+	}
+	shellChildComms = map[string]bool{
+		"sh":   true,
+		"bash": true,
+		"dash": true,
+		"ash":  true,
+		"zsh":  true,
+	}
+	bpfRawSockAllow = map[string]bool{
+		"watchd":          true,
+		"tcpdump":         true,
+		"tshark":          true,
+		"dhclient":        true,
+		"systemd-network": true,
+		"cilium-agent":    true,
+	}
+	ptraceAllow = map[string]bool{
+		"gdb":    true,
+		"strace": true,
+		"ltrace": true,
+		"dlv":    true,
+		"lldb":   true,
+	}
+	imdsAllowComms = map[string]bool{
+		"google_guest_ag": true,
+		"google_osconfig": true,
+		"google_metadata": true,
+		"gce-workload-ce": true,
+		"amazon-ssm-agen": true,
+		"cloud-init":      true,
+	}
+)
+
+// EvaluateV12ExecProcess evaluates a single process (from eBPF sys_enter_execve or /proc)
+// against HOST-23 (fileless memfd), HOST-24 (web/DB worker spawning shell),
+// HOST-25 (kernel module load), and HOST-29 (container escape & log clearing).
+func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdline string) {
+	baseComm := strings.ToLower(filepath.Base(strings.TrimSpace(comm)))
+	baseParent := strings.ToLower(filepath.Base(strings.TrimSpace(parentComm)))
+	meta := map[string]string{
+		"asset": "proc:" + baseComm,
+		"pid":   pid,
+	}
+
+	// HOST-23: Fileless memfd_create / /proc/self/fd execution (T1620)
+	if reMemfdPath.MatchString(filename) || reMemfdPath.MatchString(cmdline) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-23",
+			Severity: "P0",
+			Title:    "Fileless Memory-Backed Execution (memfd_create / /proc/fd)",
+			Details:  fmt.Sprintf("pid=%s comm=%s filename=%q executed from anonymous memory fd", pid, baseComm, filename),
+			DedupKey: "memfd|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	}
+
+	// HOST-24: Web or database worker spawning an interactive shell (T1505.003)
+	if shellChildComms[baseComm] && webDBParentComms[baseParent] {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-24",
+			Severity: "P0",
+			Title:    fmt.Sprintf("Web/DB Worker (%s) Spawned Shell (%s)", baseParent, baseComm),
+			Details:  fmt.Sprintf("pid=%s parent=%s child=%s", pid, baseParent, baseComm),
+			DedupKey: "webshell-spawn|" + baseParent + "|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	}
+
+	// HOST-25: Kernel module load command (insmod / modprobe)
+	if reModLoadCmd.MatchString(cmdline) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-25",
+			Severity: "P0",
+			Title:    "Kernel Module Load Command Detected (insmod/modprobe)",
+			Details:  fmt.Sprintf("pid=%s comm=%s invoked kernel module loader", pid, baseComm),
+			DedupKey: "lkm-cmd|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	}
+
+	// HOST-29: Container escape primitives (release_agent, docker.sock, nsenter, debugfs)
+	if reContainerEsc.MatchString(cmdline) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-29",
+			Severity: "P0",
+			Title:    "Container Escape Primitive Detected",
+			Details:  fmt.Sprintf("pid=%s comm=%s referenced release_agent, container socket, nsenter, or debugfs", pid, baseComm),
+			DedupKey: "container-esc|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	}
+
+	// HOST-29 (anti-forensics): Log clearing or shell history wiping
+	if reLogClearCmd.MatchString(cmdline) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-29",
+			Severity: "P1",
+			Title:    "Log Clearing or Shell History Wiping Detected",
+			Details:  fmt.Sprintf("pid=%s comm=%s attempted to truncate/shred /var/log or clear history", pid, baseComm),
+			DedupKey: "log-clear|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	}
+}
+
+// EvaluateKernelEvent handles low-frequency kernel syscall events from eBPF:
+// HOST-25 (finit_module), HOST-26 (BPF_PROG_LOAD / AF_PACKET), and HOST-27 (ptrace injection).
+func (m *Monitor) EvaluateKernelEvent(kind uint32, pid, comm string, arg0, arg1 uint32) {
+	baseComm := strings.ToLower(filepath.Base(strings.TrimSpace(comm)))
+	meta := map[string]string{
+		"asset": "proc:" + baseComm,
+		"pid":   pid,
+	}
+
+	switch kind {
+	case 3: // EVENT_MODULE_LOAD (finit_module)
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-25",
+			Severity: "P0",
+			Title:    "Post-Boot Kernel Module Load (finit_module)",
+			Details:  fmt.Sprintf("pid=%s comm=%s called finit_module(flags=%d)", pid, baseComm, arg0),
+			DedupKey: "finit-mod|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	case 4: // EVENT_BPF_LOAD (BPF_PROG_LOAD)
+		if bpfRawSockAllow[baseComm] {
+			return
+		}
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-26",
+			Severity: "P0",
+			Title:    "Unauthorized eBPF Program Load (BPF_PROG_LOAD)",
+			Details:  fmt.Sprintf("pid=%s comm=%s called bpf(BPF_PROG_LOAD) outside allowlist", pid, baseComm),
+			DedupKey: "bpf-load|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	case 5: // EVENT_PTRACE (PTRACE_ATTACH / SEIZE / POKETEXT / POKEDATA)
+		if ptraceAllow[baseComm] {
+			return
+		}
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-27",
+			Severity: "P0",
+			Title:    "Suspicious ptrace Code Injection / Process Attach",
+			Details:  fmt.Sprintf("pid=%s comm=%s called ptrace(req=%d, target_pid=%d)", pid, baseComm, arg0, arg1),
+			DedupKey: "ptrace|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	case 6: // EVENT_RAW_SOCKET (AF_PACKET)
+		if bpfRawSockAllow[baseComm] {
+			return
+		}
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-26",
+			Severity: "P0",
+			Title:    "Raw AF_PACKET Socket Created (BPFDoor / Packet Sniffer Indicator)",
+			Details:  fmt.Sprintf("pid=%s comm=%s created AF_PACKET socket (type=%d)", pid, baseComm, arg1),
+			DedupKey: "af-packet|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	}
+}
+
+// ScanSystemPersistenceFIM implements HOST-28: watches /etc/ld.so.preload, /etc/sudoers, /etc/pam.d/*,
+// /etc/systemd/system/*.service, and /etc/shadow for unauthorized edits, creations, or symlinks.
+func (m *Monitor) ScanSystemPersistenceFIM(globs []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.integ == nil {
+		m.integ = newIntegrityState()
+	}
+	first := !m.integ.initialized
+	next := make(map[string]string, len(m.integ.sysFIMHash))
+
+	for _, pat := range globs {
+		matches, err := filepath.Glob(pat)
+		if err != nil {
+			continue
+		}
+		for _, full := range matches {
+			if linfo, lerr := os.Lstat(full); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+				m.disp.Emit(alert.Event{
+					RuleID:   "HOST-28",
+					Severity: "P0",
+					Title:    "Symlink Detected at Monitored System Persistence Path",
+					Details:  fmt.Sprintf("path=%s is a symlink", full),
+					DedupKey: "sysfim-sym|" + full,
+					Meta:     map[string]string{"asset": "file:" + full},
+				})
+				continue
+			}
+			data, err := readRegularFileLimited(full, 2*1024*1024)
+			if err != nil {
+				continue
+			}
+			sum := sha256.Sum256(data)
+			h := hex.EncodeToString(sum[:])
+			next[full] = h
+
+			// Non-empty /etc/ld.so.preload is always high-signal userland rootkit persistence
+			if filepath.Base(full) == "ld.so.preload" && len(strings.TrimSpace(string(data))) > 0 {
+				m.disp.Emit(alert.Event{
+					RuleID:   "HOST-28",
+					Severity: "P0",
+					Title:    "Non-Empty /etc/ld.so.preload Detected (LD_PRELOAD Persistence)",
+					Details:  fmt.Sprintf("path=%s sha256=%s", full, h),
+					DedupKey: "ldpreload|" + h,
+					Meta:     map[string]string{"asset": "file:" + full},
+				})
+				continue
+			}
+			if !first {
+				if prev, seen := m.integ.sysFIMHash[full]; !seen || prev != h {
+					action := "Created"
+					if seen {
+						action = "Modified"
+					}
+					m.disp.Emit(alert.Event{
+						RuleID:   "HOST-28",
+						Severity: "P0",
+						Title:    fmt.Sprintf("Critical System Auth/Persistence File %s", action),
+						Details:  fmt.Sprintf("path=%s new_sha256=%s", full, h),
+						DedupKey: "sysfim|" + full + "|" + h,
+						Meta:     map[string]string{"asset": "file:" + full},
+					})
+				}
+			}
+		}
+	}
+	m.integ.sysFIMHash = next
+}
+
+// ScanDeletedBinaryProcs implements deleted-binary execution detection (HOST-29 / T1070.004)
+// and /proc-fallback checks for HOST-23/24/25/29 over a shared procEntry snapshot.
+func (m *Monitor) ScanV12ProcsSnap(procRoot string, snap []procEntry) {
+	allowDel := make(map[string]bool, len(m.cfg.DeletedExeAllowlist))
+	for _, a := range m.cfg.DeletedExeAllowlist {
+		allowDel[strings.ToLower(strings.TrimSpace(a))] = true
+	}
+	for _, p := range snap {
+		exe, _ := os.Readlink(filepath.Join(procRoot, p.pid, "exe"))
+		if exe != "" && strings.HasSuffix(exe, " (deleted)") && !allowDel[strings.ToLower(p.comm)] {
+			m.disp.Emit(alert.Event{
+				RuleID:   "HOST-29",
+				Severity: "P1",
+				Title:    "Process Executing From Deleted Binary on Disk",
+				Details:  fmt.Sprintf("pid=%s comm=%s exe=%q", p.pid, p.comm, exe),
+				DedupKey: "del-exe|" + p.comm + "|" + p.pid,
+				Meta:     map[string]string{"asset": "proc:" + p.comm, "pid": p.pid},
+			})
+		}
+		parentComm := ""
+		if shellChildComms[strings.ToLower(p.comm)] {
+			parentComm = ReadParentComm(procRoot, p.pid)
+		}
+		m.EvaluateV12ExecProcess(p.pid, p.comm, parentComm, exe, p.cmdline)
+	}
+}
+
+// ReadParentComm reads the parent process comm from /proc/<pid>/stat -> /proc/<ppid>/comm.
+func ReadParentComm(procRoot, pid string) string {
+	statB, err := os.ReadFile(filepath.Join(procRoot, pid, "stat"))
+	if err != nil {
+		return ""
+	}
+	s := string(statB)
+	idx := strings.LastIndexByte(s, ')')
+	if idx == -1 || idx+2 >= len(s) {
+		return ""
+	}
+	rest := strings.Fields(s[idx+1:])
+	if len(rest) < 2 || !isDigits(rest[1]) {
+		return ""
+	}
+	commB, err := os.ReadFile(filepath.Join(procRoot, rest[1], "comm"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(commB))
+}

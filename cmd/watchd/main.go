@@ -555,6 +555,8 @@ func routeHandler(logType string, eng *rules.Engine, dbm *dbmon.Monitor) func(st
 		return eng.ProcessSMTPLine
 	case "ssh_auth":
 		return eng.ProcessSSHAuthLine
+	case "syslog":
+		return eng.ProcessSyslogLine
 	default:
 		return eng.ProcessHTTPJSONLine
 	}

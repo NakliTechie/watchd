@@ -17,6 +17,7 @@ var (
 	reBase64Token   = regexp.MustCompile(`[A-Za-z0-9+/]{16,}={0,2}`)
 	reUserIDParam   = regexp.MustCompile(`(?i)(?:user_id|userid|username|account_id|login)=([^&\s]+)`)
 	reAIConfigProbe = regexp.MustCompile(`(?i)/(?:\.claude/(?:\.credentials\.json|settings(?:\.local)?\.json)|\.claude\.json|\.config/claude/\.credentials\.json|\.codex/auth\.json|\.mcp\.json|\.cursor/(?:mcp\.json|rules/)|\.vscode/mcp\.json|\.gemini/(?:settings|oauth_creds)\.json)`)
+	reWebExploit    = regexp.MustCompile(`(?i)(?:/\.env(?:\.|$)|/\.git/(?:config|HEAD)|\.\./|\$\{jndi:|\{\{[^}]{1,32}\}\})`)
 )
 
 // parseNginxCombined extracts ip, method, rawPath, status, and user-agent from a standard
@@ -226,6 +227,57 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 		})
 	}
 
+	// Fast-path pre-filter: only run web-exploit regex when path/query contains '.', '{', or '$'
+	if strings.ContainsAny(decodedPath, ".{$") && reWebExploit.MatchString(decodedPath) {
+		sev := "P1"
+		if status == "200" && method != "HEAD" {
+			sev = "P0"
+		}
+		e.disp.Emit(alert.Event{
+			RuleID:   "NGINX-WEB-EXPLOIT",
+			Severity: sev,
+			Title:    fmt.Sprintf("Web exploit / secret-file probe from %s on %s (HTTP %s)", ip, cleanPath, status),
+			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s", ip, method, status),
+			DedupKey: ip + "|webexp|" + cleanPath + "|" + status,
+			Meta:     baseMeta(),
+		})
+	}
+
+	// Per-IP 4xx/5xx burst detector (catches browser-UA fuzzers; zero work on 2xx/3xx)
+	if len(status) == 3 && (status[0] == '4' || status[0] == '5') {
+		e.mu.Lock()
+		now := time.Now().UTC()
+		if len(e.nginx4xxTimes) < e.maxMapSize || e.nginx4xxTimes[ip] != nil {
+			times := append(e.nginx4xxTimes[ip], now)
+			cutoff := now.Add(-1 * time.Minute)
+			kept := times[:0]
+			for _, t := range times {
+				if t.After(cutoff) {
+					kept = append(kept, t)
+				}
+			}
+			e.nginx4xxTimes[ip] = kept
+			count := len(kept)
+			e.mu.Unlock()
+			thresh := e.cfg.Thresholds.Nginx4xxBurstPerMin
+			if thresh <= 0 {
+				thresh = 30
+			}
+			if count >= thresh {
+				e.disp.Emit(alert.Event{
+					RuleID:   "NGINX-4XX-BURST",
+					Severity: "P1",
+					Title:    fmt.Sprintf("High-rate HTTP 4xx/5xx scan burst (%d/min) from %s", count, ip),
+					Details:  fmt.Sprintf("source=nginx_access ip=%s latest_path=%s status=%s", ip, cleanPath, status),
+					DedupKey: "4xx|" + ip,
+					Meta:     baseMeta(),
+				})
+			}
+		} else {
+			e.mu.Unlock()
+		}
+	}
+
 	if reBadUA.MatchString(ua) {
 		e.disp.Emit(alert.Event{
 			RuleID:   "NGINX-SCANNER-UA",
@@ -274,4 +326,20 @@ func (e *Engine) ProcessSQLErrorLogLine(line string) {
 		DedupKey: ip + "|" + strings.ToLower(match),
 		Meta:     meta,
 	})
+}
+
+// ProcessSyslogLine detects Linux kernel eBPF rootkit warnings (bpf_probe_write_user) in syslog / kern.log.
+func (e *Engine) ProcessSyslogLine(line string) {
+	e.linesScanned.Add(1)
+	e.evalCustomRegexes("syslog", line)
+	if strings.Contains(line, "bpf_probe_write_user") {
+		e.disp.Emit(alert.Event{
+			RuleID:   "KERN-BPF-ROOTKIT",
+			Severity: "P0",
+			Title:    "Kernel Warning: bpf_probe_write_user Attached (eBPF Rootkit Indicator)",
+			Details:  fmt.Sprintf("source=syslog line=%q", strings.TrimSpace(line)),
+			DedupKey: "kern-bpf-write-user",
+			Meta:     map[string]string{"asset": "kernel:syslog"},
+		})
+	}
 }

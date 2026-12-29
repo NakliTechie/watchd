@@ -14,6 +14,7 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 | `mysql_slow` | MySQL slow/general query log | `DB-01` |
 | `smtp` | Postfix / Exim / MTA auth and relay logs | `SMTP-01`, `SMTP-02` |
 | `ssh_auth` | Linux `/var/log/secure` or `/var/log/auth.log` | `SSH-01`, `SSH-02` |
+| `syslog` | Linux `/var/log/syslog` or `/var/log/kern.log` | `KERN-BPF-ROOTKIT`, custom `rules.d` rules |
 
 ## Rule Catalog
 
@@ -24,6 +25,9 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 - **`NGINX-AI-CONFIG-PROBE` (P1, P0 on non-HEAD HTTP 200):** Probes for `/.claude/.credentials.json`, `/.claude/settings.json`, `/.claude.json`, `/.codex/auth.json`, `/.mcp.json`, `/.cursor/mcp.json`, `/.cursor/rules/`, `/.vscode/mcp.json`, `/.gemini/settings.json`, or `/.gemini/oauth_creds.json`.
 - **`NGINX-SCANNER-UA` (P1):** Offensive scanner User-Agent on Nginx access logs.
 - **`NGINX-ZOMBIE-PROBE` (P1):** `401`/`403`/`404`/`500` probing on forgotten/provisioning routes (`/provision`, `/legacy`, `/internal`, `/admin`, `/setup`, `/debug`, `/v0`, `/migrate`).
+- **`NGINX-WEB-EXPLOIT` (P1, P0 on non-HEAD HTTP 200):** Probes for `/.env`, `/.git/config`, `../` traversal, `${jndi:`, or `{{...}}` SSTI.
+- **`NGINX-4XX-BURST` (P1):** Per-IP HTTP 4xx/5xx scan burst (`>= nginx_4xx_burst_per_min` in 1m).
+- **`KERN-BPF-ROOTKIT` (P0):** Linux kernel `bpf_probe_write_user` warning in `syslog` / `kern.log`.
 - **`SQL-DB-FOOTHOLD` (P0):** Database privilege escalation or command execution (`CREATE LOGIN`, `ALTER SERVER ROLE ... sysadmin`, `xp_cmdshell`, `COPY ... TO PROGRAM`, `INTO OUTFILE`) in SQL logs.
 
 ### Honeypot & Indicators of Compromise
@@ -95,4 +99,12 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 - **`HOST-20` (P0):** Unauthorized cloud CLI download/install (`awscli`, `rclone`, `s3cmd`, `gsutil`, `azcopy`, `b2`) or cloud CLI running from `/tmp`, `/var/tmp`, `/dev/shm`, `/home`, or `/root`.
 - **`HOST-21` (P0):** Static foreign cloud credentials (`AWS_ACCESS_KEY_ID=AKIA*`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_CLIENT_SECRET`, `AZURE_STORAGE_KEY`, `AZURE_STORAGE_SAS_TOKEN`) in transfer-process environ, or created/modified/symlinked cloud credential files (`~/.aws/credentials`, `gcloud`, `azure`, `rclone.conf`, `.s3cfg`, `.mc/config.json`).
 - **`HOST-22` (P0):** Runtime kernel IP forwarding flip (`/proc/sys/net/ipv4/ip_forward` `0 -> 1`), `rp_filter -> 0`, or live `sysctl`/`iptables -t nat`/`nft` NAT spoofing commands.
+- **`HOST-23` (P0):** Fileless memory-backed execution (`memfd:` or `/proc/<pid>/fd/*`).
+- **`HOST-24` (P0):** Web or database worker (`nginx`, `apache2`, `php-fpm`, `caddy`, `mysqld`, `postgres`) spawning a shell (`sh`, `bash`, `dash`, `ash`, `zsh`).
+- **`HOST-25` (P0):** Post-boot kernel module load (`sys_enter_finit_module` or `insmod`/`modprobe`).
+- **`HOST-26` (P0):** Unauthorized `BPF_PROG_LOAD` (`sys_enter_bpf`) or raw `AF_PACKET` socket (`sys_enter_socket`, BPFDoor indicator).
+- **`HOST-27` (P0):** Suspicious `ptrace` process attach or memory write (`PTRACE_ATTACH`/`SEIZE`/`POKETEXT`/`POKEDATA`) from non-debugger processes.
+- **`HOST-28` (P0):** Non-empty `/etc/ld.so.preload` or unauthorized modification/symlink on `/etc/sudoers`, `/etc/pam.d/*`, `/etc/systemd/system/*.service`, or `/etc/shadow`.
+- **`HOST-29` (P0/P1):** Container escape primitives (`release_agent`, `docker.sock`, `containerd.sock`, `nsenter -t 1`, `debugfs`), log-clearing/history-wiping, or execution from a deleted binary (` (deleted)`).
+- **`HOST-30` (P0):** Kernel-level outbound `connect()` to cloud IMDS (`169.254.169.254`) from a non-allowlisted process.
 - **`WATCHD-TAMPER` (P0):** Unexpected `SIGTERM` shutdown or runtime modification/deletion of `config.json` or `rules.d/*.json` while `/run/watchd/maintenance` is inactive.

@@ -97,7 +97,8 @@
     "smtp_auth_fails_per_5m": 15,
     "smtp_users_per_ip_per_1h": 5,
     "ssh_auth_fails_per_5m": 15,
-    "max_window_map_entries": 10000
+    "max_window_map_entries": 10000,
+    "nginx_4xx_burst_per_min": 30
   },
   "db_monitor": {
     "enabled": true,
@@ -157,7 +158,16 @@
       "/home/*/.mc/config.json"
     ],
     "watch_kernel_net_forwarding": true,
-    "enable_ebpf": true
+    "enable_ebpf": true,
+    "watch_system_fim": true,
+    "system_fim_globs": [
+      "/etc/ld.so.preload",
+      "/etc/sudoers",
+      "/etc/sudoers.d/*",
+      "/etc/pam.d/*",
+      "/etc/systemd/system/*.service",
+      "/etc/shadow"
+    ]
   },
   "self_defense": {
     "heartbeat_url": "",

@@ -26,6 +26,7 @@ type IntegrityState struct {
 	webCronHash   map[string]string
 	sshHash       map[string]string
 	cloudCredHash map[string]string
+	sysFIMHash    map[string]string
 	passwdUsers   map[string]string // user -> full passwd line
 	ipForwardVal  string
 	rpFilterVals  map[string]string
@@ -37,6 +38,7 @@ func newIntegrityState() *IntegrityState {
 		webCronHash:   make(map[string]string),
 		sshHash:       make(map[string]string),
 		cloudCredHash: make(map[string]string),
+		sysFIMHash:    make(map[string]string),
 		passwdUsers:   make(map[string]string),
 		rpFilterVals:  make(map[string]string),
 	}

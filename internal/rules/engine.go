@@ -138,6 +138,7 @@ type Engine struct {
 	keyNameAccts   map[string]*windowSet // keyname -> cid -> ts
 	keyUpdTimes    map[string][]time.Time
 	nginxUserFails map[string][]time.Time // user_id -> timestamps (5m)
+	nginx4xxTimes  map[string][]time.Time // ip -> 4xx/5xx timestamps (1m)
 }
 
 func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
@@ -175,6 +176,7 @@ func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
 		keyNameAccts:   make(map[string]*windowSet),
 		keyUpdTimes:    make(map[string][]time.Time),
 		nginxUserFails: make(map[string][]time.Time),
+		nginx4xxTimes:  make(map[string][]time.Time),
 	}
 	for _, lb := range cfg.TrustedLBIPs {
 		s := strings.TrimSpace(lb)
@@ -329,6 +331,7 @@ func (e *Engine) SweepExpired(now time.Time) {
 	pruneTimeSlices(e.sshAuthFails, now.Add(-5*time.Minute))
 	pruneTimeSlices(e.keyUpdTimes, now.Add(-2*time.Minute))
 	pruneTimeSlices(e.nginxUserFails, now.Add(-5*time.Minute))
+	pruneTimeSlices(e.nginx4xxTimes, now.Add(-1*time.Minute))
 }
 
 func (e *Engine) WindowMapSizes() int {
@@ -338,7 +341,7 @@ func (e *Engine) WindowMapSizes() int {
 		len(e.mailSendAccts) + len(e.logOffsets) + len(e.logRate) +
 		len(e.smtpAccts) + len(e.smtpAuthFails) + len(e.smtpAuthUsers) +
 		len(e.sshAuthFails) + len(e.twoFAAccts) + len(e.keyNameAccts) +
-		len(e.keyUpdTimes) + len(e.nginxUserFails)
+		len(e.keyUpdTimes) + len(e.nginxUserFails) + len(e.nginx4xxTimes)
 }
 
 func pruneOuterMap(store map[string]*windowSet, cutoff time.Time) {

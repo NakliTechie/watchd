@@ -39,7 +39,14 @@ func TestNginxAccessAndSQLErrorLogSensors(t *testing.T) {
 	eng.ProcessNginxAccessLine(`198.51.100.77 - - [29/Dec/2026:10:04:00 +0000] "GET /.claude/.credentials.json HTTP/1.1" 200 512 "-" "Mozilla/5.0"`)
 	eng.ProcessNginxAccessLine(`198.51.100.77 - - [29/Dec/2026:10:04:05 +0000] "GET /.mcp.json HTTP/1.1" 404 128 "-" "Mozilla/5.0"`)
 
-	if disp.TotalCount() < 6 {
-		t.Fatalf("expected >= 6 alerts (IOC IP, base64 SQLi, SQL foothold, user_id brute force, 2 AI config probes), got %d", disp.TotalCount())
+	// Web exploit probe (/.env, traversal) + 4xx burst + kernel bpf_probe_write_user syslog warning
+	eng.ProcessNginxAccessLine(`198.51.100.78 - - [29/Dec/2026:10:05:00 +0000] "GET /.env HTTP/1.1" 200 256 "-" "Mozilla/5.0"`)
+	for i := 0; i < 31; i++ {
+		eng.ProcessNginxAccessLine(`198.51.100.79 - - [29/Dec/2026:10:05:01 +0000] "GET /missing HTTP/1.1" 404 64 "-" "Mozilla/5.0"`)
+	}
+	eng.ProcessSyslogLine(`Dec 30 00:10:00 host kernel: [1234.5] evil[4242] is installing a program with bpf_probe_write_user helper`)
+
+	if disp.TotalCount() < 9 {
+		t.Fatalf("expected >= 9 alerts (IOC IP, base64 SQLi, SQL foothold, user_id brute force, 2 AI probes, .env exploit, 4xx burst, kernel bpf rootkit), got %d", disp.TotalCount())
 	}
 }

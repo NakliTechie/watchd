@@ -3,6 +3,13 @@
 All notable capabilities, detection rules, and engineering upgrades are logged here.
 For the rule-by-rule specification, see [docs/WATCHER_PATTERNS.md](docs/WATCHER_PATTERNS.md).
 
+## [1.2.0] — 2026-12-30
+### Added
+- **Expanded CO-RE eBPF (`21 KB` ELF, 6 tracepoints):** Added in-kernel-filtered `sys_enter_finit_module`, `sys_enter_bpf` (`BPF_PROG_LOAD`), `sys_enter_ptrace` (`ATTACH`/`SEIZE`/`POKETEXT`/`POKEDATA`), and `sys_enter_socket` (`AF_PACKET`) alongside `sys_enter_execve` and `sys_enter_connect`.
+- **Eight new host/kernel rules (`HOST-23`..`HOST-30`):** Fileless `memfd` exec (`HOST-23`), web/DB worker spawning shells (`HOST-24`), post-boot kernel module loads (`HOST-25`), unauthorized `BPF_PROG_LOAD` / `AF_PACKET` raw sockets (`HOST-26`), `ptrace` code injection (`HOST-27`), `/etc/ld.so.preload` + `sudoers` + `pam.d` + `systemd` + `shadow` FIM (`HOST-28`), container escapes + deleted-binary exec + log-clearing (`HOST-29`), and kernel-level `169.254.169.254` IMDS `connect()` (`HOST-30`).
+- **Web and syslog rules:** `NGINX-WEB-EXPLOIT` (`/.env`, `/.git`, `../`, `${jndi:`, `{{...}}` SSTI), `NGINX-4XX-BURST` per-IP 4xx/5xx burst detector, and `KERN-BPF-ROOTKIT` (`syslog` `bpf_probe_write_user` warning).
+- **Zero-regression benchmark verified:** `100,000` Nginx lines `0.67 s` → `0.68 s` user CPU (`18.39 MB` peak RSS); static binaries `7.9–8.6 MB`.
+
 ## [1.1.0] — 2026-12-29
 ### Added
 - **Embedded CO-RE eBPF sensors (`internal/ebpfmon`):** `13 KB` BPF ELF (`sys_enter_execve` + `sys_enter_connect`) embedded via `//go:embed` and loaded with pure-Go `cilium/ebpf` (`CGO_ENABLED=0`), capturing millisecond-lived commands and outbound connects in real time on Linux `>= 5.8` (verified live on Linux `7.0.0-1028-nvidia` `aarch64`), with automatic fallback to `/proc` polling.

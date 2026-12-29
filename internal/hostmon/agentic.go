@@ -277,6 +277,21 @@ func (m *Monitor) EvaluateOutboundConnect(pid, comm, remIP string, remPort int, 
 	isSSHD := lowComm == "sshd" || lowComm == "sshd-session"
 	isSprayTool := sprayToolComms[lowComm] || strings.Contains(lowComm, "python")
 
+	// HOST-30: Kernel-level cloud IMDS connect (169.254.169.254) from non-allowlisted process
+	if remIP == "169.254.169.254" && !imdsAllowComms[lowComm] {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-30",
+			Severity: "P0",
+			Title:    "Cloud IMDS Connection (169.254.169.254) From Non-System Process",
+			Details:  fmt.Sprintf("pid=%s comm=%s connected to 169.254.169.254:%d", pid, lowComm, remPort),
+			DedupKey: "imds-conn|" + lowComm + "|" + pid,
+			Meta: map[string]string{
+				"ip":    remIP,
+				"asset": "proc:" + lowComm,
+			},
+		})
+	}
+
 	if isSSHD && !isNonPublicIP(remIP) && !m.allowedExt[remIP] {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-16",
