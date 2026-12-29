@@ -109,6 +109,9 @@ func (m *Monitor) runIntegrityChecks() {
 		m.ScanCloudExfilProcs("/proc")
 		m.ScanCloudCredFiles(m.cfg.CloudCredGlobs)
 	}
+	if m.cfg.WatchKernelNetForwarding {
+		m.ScanKernelNetForwarding("/proc")
+	}
 }
 
 func (m *Monitor) pollNetDev(now time.Time) {

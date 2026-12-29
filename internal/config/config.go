@@ -182,9 +182,10 @@ type HostMonitorCfg struct {
 	WatchAgenticProcs      bool     `json:"watch_agentic_procs"`
 	InternalSprayThreshold int      `json:"internal_spray_threshold"`
 	WatchLocalLLMServers   bool     `json:"watch_local_llm_servers"`
-	WatchCloudExfil        bool     `json:"watch_cloud_exfil"`
-	AllowedCloudBuckets    []string `json:"allowed_cloud_buckets"`
-	CloudCredGlobs         []string `json:"cloud_cred_globs"`
+	WatchCloudExfil          bool     `json:"watch_cloud_exfil"`
+	AllowedCloudBuckets      []string `json:"allowed_cloud_buckets"`
+	CloudCredGlobs           []string `json:"cloud_cred_globs"`
+	WatchKernelNetForwarding bool     `json:"watch_kernel_net_forwarding"`
 }
 
 var validLogTypes = map[string]bool{
@@ -263,7 +264,8 @@ func Default() *Config {
 			WatchAgenticProcs:      true,
 			InternalSprayThreshold: 10,
 			WatchLocalLLMServers:   true,
-			WatchCloudExfil:        true,
+			WatchCloudExfil:          true,
+			WatchKernelNetForwarding: true,
 			CloudCredGlobs: []string{
 				"/root/.aws/credentials",
 				"/home/*/.aws/credentials",
