@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -38,6 +39,7 @@ type DaemonStatus struct {
 	LinesScanned      int64    `json:"lines_scanned"`
 	AlertsEmitted     int64    `json:"alerts_emitted"`
 	AlertsDropped     int64    `json:"alerts_dropped"`
+	AlertsFailed      int64    `json:"alerts_failed"`
 	LoadedCustomRules int      `json:"loaded_custom_rules"`
 	WindowMapEntries  int      `json:"window_map_entries"`
 	ActiveSinks       []string `json:"active_sinks"`
@@ -78,13 +80,53 @@ func printUsage() {
 
 Usage:
   watchd run        -config <path> [-rules <dir>] [-silent]
-  watchd scan       -file <path> [-stdin] -type <http_json|audit_delim|audit_csv|mysql_slow|smtp|ssh_auth> [-config <path>] [-rules <dir>]
+  watchd scan       -file <path> [-stdin] -type <http_json|audit_delim|audit_csv|mysql_slow|smtp|ssh_auth> [-config <path>] [-rules <dir>] [-notify]
   watchd validate   -config <path> [-rules <dir>]
   watchd test-alert -config <path> [-severity <P0|P1|P2>]
   watchd reload     [-config <path>] [-pidfile <path>]
   watchd status     [-config <path>] [-statusfile <path>]
   watchd version
 `, version)
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write symlink %s", path)
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0750); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".watchd-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
+func removeOwnedPIDFile(path string, myPID int) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid == myPID {
+		_ = os.Remove(path)
+	}
 }
 
 func cmdRun(args []string) {
@@ -109,22 +151,30 @@ func cmdRun(args []string) {
 	if err != nil {
 		log.Fatalf("failed to init alert dispatcher: %v", err)
 	}
-	defer disp.Close()
 
 	eng := rules.New(cfg, disp)
 	dbm := dbmon.New(cfg.DBMonitor, disp)
 
+	myPID := os.Getpid()
 	if cfg.PIDFile != "" {
-		_ = os.WriteFile(cfg.PIDFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0644)
-		defer os.Remove(cfg.PIDFile)
+		if err := writeFileAtomic(cfg.PIDFile, []byte(strconv.Itoa(myPID)+"\n"), 0640); err != nil {
+			disp.Close()
+			log.Fatalf("failed to write pidfile %s: %v", cfg.PIDFile, err)
+		}
+		defer removeOwnedPIDFile(cfg.PIDFile, myPID)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var wg sync.WaitGroup
+
 	hupCh := make(chan os.Signal, 1)
 	signal.Notify(hupCh, syscall.SIGHUP)
+	defer signal.Stop(hupCh)
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			select {
 			case <-ctx.Done():
@@ -147,7 +197,6 @@ func cmdRun(args []string) {
 	}
 
 	startedAt := time.Now().UTC()
-	var wg sync.WaitGroup
 
 	wg.Add(2)
 	go func() { defer wg.Done(); eng.StartSweeper(ctx) }()
@@ -163,21 +212,22 @@ func cmdRun(args []string) {
 				st := DaemonStatus{
 					Version:           version,
 					Host:              cfg.HostName,
-					PID:               os.Getpid(),
+					PID:               myPID,
 					StartedAt:         startedAt.Format(time.RFC3339),
 					UpdatedAt:         time.Now().UTC().Format(time.RFC3339),
 					UptimeSeconds:     int64(time.Since(startedAt).Seconds()),
 					MemAllocMB:        float64(ms.Alloc) / (1024 * 1024),
 					MemSysMB:          float64(ms.Sys) / (1024 * 1024),
-					LinesScanned:      eng.LinesScanned(),
+					LinesScanned:      eng.LinesScanned() + dbm.LinesScanned(),
 					AlertsEmitted:     disp.TotalCount(),
 					AlertsDropped:     disp.DroppedCount(),
+					AlertsFailed:      disp.FailedCount(),
 					LoadedCustomRules: eng.LoadedCustomRules(),
 					WindowMapEntries:  eng.WindowMapSizes(),
 					ActiveSinks:       disp.SinkNames(),
 				}
 				if b, err := json.MarshalIndent(st, "", "  "); err == nil {
-					_ = os.WriteFile(cfg.StatusFile, b, 0644)
+					_ = writeFileAtomic(cfg.StatusFile, b, 0640)
 				}
 			}
 			writeStatus()
@@ -205,7 +255,11 @@ func cmdRun(args []string) {
 	}
 
 	if cfg.DBMonitor.Enabled {
-		dbm.Run(ctx)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dbm.Run(ctx)
+		}()
 	}
 	if cfg.HostMonitor.Enabled {
 		hm := hostmon.New(cfg.HostMonitor, cfg.Allowlist.OutboundExtIPs, disp)
@@ -218,6 +272,7 @@ func cmdRun(args []string) {
 
 	<-ctx.Done()
 	wg.Wait()
+	disp.Close()
 }
 
 func cmdScan(args []string) {
@@ -227,6 +282,7 @@ func cmdScan(args []string) {
 	filePath := fs.String("file", "", "Log file to scan (.log, .log.gz, .csv)")
 	useStdin := fs.Bool("stdin", false, "Read log lines from stdin")
 	logType := fs.String("type", "http_json", "Log type: http_json, audit_delim, audit_csv, mysql_slow, smtp, ssh_auth")
+	notify := fs.Bool("notify", false, "Dispatch alerts to configured remote sinks and alert_log_file (default: stdout only)")
 	_ = fs.Parse(args)
 
 	if *filePath == "" && !*useStdin {
@@ -242,6 +298,11 @@ func cmdScan(args []string) {
 		cfg.RulesDir = *rulesDir
 	}
 	cfg.Alert.Silent = false
+	if !*notify {
+		cfg.Alert.AlertLogFile = ""
+		cfg.Alert.SlackWebhookURL = ""
+		cfg.Alert.Sinks = config.AlertSinksCfg{}
+	}
 
 	disp, err := alert.NewDispatcher(cfg.Alert, cfg.HostName)
 	if err != nil {
@@ -266,7 +327,8 @@ func cmdScan(args []string) {
 		}
 	}
 	disp.Close()
-	fmt.Fprintf(os.Stderr, "Scan complete: %d lines scanned, %d alert(s) emitted.\n", eng.LinesScanned(), disp.TotalCount())
+	totalLines := eng.LinesScanned() + dbm.LinesScanned()
+	fmt.Fprintf(os.Stderr, "Scan complete: %d lines scanned, %d alert(s) emitted.\n", totalLines, disp.TotalCount())
 }
 
 func cmdValidate(args []string) {
@@ -319,6 +381,10 @@ func cmdTestAlert(args []string) {
 		DedupKey: "cli-test",
 	})
 	disp.Close()
+	if disp.FailedCount() > 0 {
+		fmt.Fprintf(os.Stderr, "Test alert had %d delivery failure(s) across sinks %v\n", disp.FailedCount(), disp.SinkNames())
+		os.Exit(1)
+	}
 	fmt.Fprintf(os.Stderr, "Test alert dispatched to sinks: %v\n", disp.SinkNames())
 }
 
@@ -330,7 +396,10 @@ func cmdReload(args []string) {
 
 	pf := *pidFile
 	if pf == "" {
-		cfg, _ := config.Load(*cfgPath)
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			log.Fatalf("failed to load config: %v", err)
+		}
 		pf = cfg.PIDFile
 	}
 	b, err := os.ReadFile(pf)
@@ -338,8 +407,8 @@ func cmdReload(args []string) {
 		log.Fatalf("cannot read pidfile %s: %v", pf, err)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil {
-		log.Fatalf("invalid pid in %s: %v", pf, err)
+	if err != nil || pid <= 1 {
+		log.Fatalf("invalid pid %d in %s (must be > 1)", pid, pf)
 	}
 	if err := syscall.Kill(pid, syscall.SIGHUP); err != nil {
 		log.Fatalf("failed to send SIGHUP to pid %d: %v", pid, err)
@@ -355,7 +424,10 @@ func cmdStatus(args []string) {
 
 	sf := *statusFile
 	if sf == "" {
-		cfg, _ := config.Load(*cfgPath)
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			log.Fatalf("failed to load config: %v", err)
+		}
 		sf = cfg.StatusFile
 	}
 	b, err := os.ReadFile(sf)

@@ -2,7 +2,9 @@ package config
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 )
@@ -37,9 +39,9 @@ type AlertConfig struct {
 	AlertLogFile    string              `json:"alert_log_file"`
 	CooldownSeconds int                 `json:"cooldown_seconds"`
 	MinSeverity     string              `json:"min_severity"` // "P0", "P1", "P2"
-	Silent          bool                `json:"silent"`       // suppress stdout in 24x7 daemon mode
+	Silent          bool                `json:"silent"`
 	QueueSize       int                 `json:"queue_size"`
-	Routes          map[string][]string `json:"routes"` // e.g. {"P0":["slack","sms","email","file"]}
+	Routes          map[string][]string `json:"routes"`
 	Sinks           AlertSinksCfg       `json:"sinks"`
 }
 
@@ -90,7 +92,6 @@ type AllowlistCfg struct {
 	IPs            []string `json:"ips"`
 	CIDRs          []string `json:"cidrs"`
 	QAAccounts     []string `json:"qa_accounts"`
-	InternalOffice []string `json:"internal_office_ips"`
 	OutboundExtIPs []string `json:"allowed_outbound_external_ips"`
 }
 
@@ -126,16 +127,16 @@ type ThresholdsCfg struct {
 }
 
 type DBMonitorCfg struct {
-	Enabled             bool    `json:"enabled"`
-	SlowLogPath         string  `json:"slow_log_path"`
-	RowsExaminedAlert   int64   `json:"rows_examined_alert"`
-	SlowQueriesPerMin   int     `json:"slow_queries_per_min"`
-	PollMySQLStatus     bool    `json:"poll_mysql_status"`
-	MySQLCommand        string  `json:"mysql_command"`
-	PollIntervalSeconds int     `json:"poll_interval_seconds"`
-	QPSSpikeMultiplier  float64 `json:"qps_spike_multiplier"`
-	BytesSentMBPerMin   float64 `json:"bytes_sent_mb_per_min"`
-	ConnSpikeMultiplier float64 `json:"conn_spike_multiplier"`
+	Enabled             bool     `json:"enabled"`
+	SlowLogPath         string   `json:"slow_log_path"`
+	RowsExaminedAlert   int64    `json:"rows_examined_alert"`
+	SlowQueriesPerMin   int      `json:"slow_queries_per_min"`
+	PollMySQLStatus     bool     `json:"poll_mysql_status"`
+	MySQLCommand        []string `json:"mysql_command"`
+	PollIntervalSeconds int      `json:"poll_interval_seconds"`
+	QPSSpikeMultiplier  float64  `json:"qps_spike_multiplier"`
+	BytesSentMBPerMin   float64  `json:"bytes_sent_mb_per_min"`
+	ConnSpikeMultiplier float64  `json:"conn_spike_multiplier"`
 }
 
 type HostMonitorCfg struct {
@@ -162,16 +163,25 @@ type HostMonitorCfg struct {
 	WatchCloudMetadata    bool     `json:"watch_cloud_metadata"`
 }
 
+var validLogTypes = map[string]bool{
+	"http_json":   true,
+	"audit_delim": true,
+	"audit_csv":   true,
+	"mysql_slow":  true,
+	"smtp":        true,
+	"ssh_auth":    true,
+}
+
 func Default() *Config {
 	hn, _ := os.Hostname()
 	return &Config{
 		HostName:          hn,
-		PIDFile:           "/tmp/watchd.pid",
-		StatusFile:        "/tmp/watchd.status.json",
+		PIDFile:           "/run/watchd/watchd.pid",
+		StatusFile:        "/run/watchd/status.json",
 		BundlePollSeconds: 300,
 		TrustedLBIPs:      nil,
 		CheckLBVia:        false,
-		ExpectedViaHeader: "1.1 google",
+		ExpectedViaHeader: "",
 		Alert: AlertConfig{
 			CooldownSeconds: 300,
 			MinSeverity:     "P1",
@@ -199,6 +209,7 @@ func Default() *Config {
 			Enabled:             false,
 			RowsExaminedAlert:   100000,
 			SlowQueriesPerMin:   20,
+			MySQLCommand:        []string{"mysql", "-N", "-B", "-e", "SHOW GLOBAL STATUS"},
 			PollIntervalSeconds: 30,
 			QPSSpikeMultiplier:  4.0,
 			BytesSentMBPerMin:   50.0,
@@ -236,7 +247,9 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, cfg); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(cfg); err != nil {
 		return nil, err
 	}
 	if cfg.HostName == "" {
@@ -246,11 +259,34 @@ func Load(path string) (*Config, error) {
 		cfg.Alert.Sinks.Slack.WebhookURL = cfg.Alert.SlackWebhookURL
 	}
 	if cfg.IOCs.AttackerIPsFile != "" {
-		if ips, err := loadLineList(cfg.IOCs.AttackerIPsFile); err == nil {
-			cfg.IOCs.AttackerIPs = append(cfg.IOCs.AttackerIPs, ips...)
+		ips, err := loadLineList(cfg.IOCs.AttackerIPsFile)
+		if err != nil {
+			return nil, fmt.Errorf("load attacker_ips_file %q: %w", cfg.IOCs.AttackerIPsFile, err)
 		}
+		cfg.IOCs.AttackerIPs = append(cfg.IOCs.AttackerIPs, ips...)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 	return cfg, nil
+}
+
+// Validate checks semantic constraints on loaded configuration.
+func (c *Config) Validate() error {
+	for _, inp := range c.LogInputs {
+		if !validLogTypes[inp.Type] {
+			return fmt.Errorf("unknown log_inputs type %q for path %q", inp.Type, inp.Path)
+		}
+	}
+	if c.CheckLBVia && strings.TrimSpace(c.ExpectedViaHeader) == "" {
+		return fmt.Errorf("check_lb_via is enabled but expected_via_header is empty")
+	}
+	switch c.Alert.MinSeverity {
+	case "", "P0", "P1", "P2":
+	default:
+		return fmt.Errorf("invalid alert.min_severity %q (want P0, P1, or P2)", c.Alert.MinSeverity)
+	}
+	return nil
 }
 
 func loadLineList(path string) ([]string, error) {

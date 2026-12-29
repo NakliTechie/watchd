@@ -68,4 +68,14 @@ func TestLoadErrors(t *testing.T) {
 	if _, err := Load(bad); err == nil {
 		t.Fatalf("expected error for malformed JSON")
 	}
+	unk := filepath.Join(t.TempDir(), "unknown.json")
+	_ = os.WriteFile(unk, []byte(`{"unknown_field": true}`), 0644)
+	if _, err := Load(unk); err == nil {
+		t.Fatalf("expected error for unknown JSON field")
+	}
+	badType := filepath.Join(t.TempDir(), "badtype.json")
+	_ = os.WriteFile(badType, []byte(`{"log_inputs":[{"path":"/tmp/x","type":"bogus"}]}`), 0644)
+	if _, err := Load(badType); err == nil {
+		t.Fatalf("expected error for unknown log_inputs type")
+	}
 }

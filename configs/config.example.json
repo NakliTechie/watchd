@@ -1,14 +1,14 @@
 {
   "hostname": "",
-  "pid_file": "/var/run/watchd.pid",
-  "status_file": "/var/run/watchd.status.json",
+  "pid_file": "/run/watchd/watchd.pid",
+  "status_file": "/run/watchd/status.json",
   "rules_dir": "/etc/watchd/rules.d",
   "bundle_url": "",
   "bundle_sha256": "",
   "bundle_poll_seconds": 300,
   "trusted_lb_ips": [],
   "check_lb_via": false,
-  "expected_via_header": "1.1 google",
+  "expected_via_header": "",
   "log_inputs": [
     { "path": "/var/log/app/api-requests.log", "type": "http_json" },
     { "path": "/var/log/app/audit-stream.log", "type": "audit_delim" },
@@ -21,8 +21,8 @@
     "silent": true,
     "queue_size": 256,
     "routes": {
-      "P0": ["slack", "sms", "email", "gcp"],
-      "P1": ["slack", "email", "gcp"],
+      "P0": ["slack", "sms", "email", "gcp", "aws"],
+      "P1": ["slack", "email", "gcp", "aws"],
       "P2": []
     },
     "sinks": {
@@ -60,7 +60,6 @@
     "ips": [],
     "cidrs": [],
     "qa_accounts": [],
-    "internal_office_ips": [],
     "allowed_outbound_external_ips": []
   },
   "iocs": {
@@ -100,7 +99,7 @@
     "rows_examined_alert": 100000,
     "slow_queries_per_min": 20,
     "poll_mysql_status": false,
-    "mysql_command": "mysql -N -B -e 'SHOW GLOBAL STATUS'",
+    "mysql_command": ["mysql", "-N", "-B", "-e", "SHOW GLOBAL STATUS"],
     "poll_interval_seconds": 30,
     "qps_spike_multiplier": 4.0,
     "bytes_sent_mb_per_min": 50.0,

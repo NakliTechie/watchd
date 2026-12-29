@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -79,8 +80,61 @@ func EmptyBundle() *CompiledBundle {
 	}
 }
 
+// MergeBundles combines two immutable CompiledBundles without mutating either input.
+func MergeBundles(a, b *CompiledBundle) *CompiledBundle {
+	out := EmptyBundle()
+	for _, src := range []*CompiledBundle{a, b} {
+		if src == nil {
+			continue
+		}
+		if src.Version != "" && src.Version != "builtin" {
+			out.Version = src.Version
+		}
+		out.SourceCount += src.SourceCount
+		out.RegexRules = append(out.RegexRules, src.RegexRules...)
+		for k := range src.AttackerIPs {
+			out.AttackerIPs[k] = true
+		}
+		for k := range src.PlantedKeys {
+			out.PlantedKeys[k] = true
+		}
+		for k := range src.LeakedKeys {
+			out.LeakedKeys[k] = true
+		}
+		for k := range src.CanaryKeys {
+			out.CanaryKeys[k] = true
+		}
+		for k := range src.Tier0Accounts {
+			out.Tier0Accounts[k] = true
+		}
+		out.SensitiveDomains = append(out.SensitiveDomains, src.SensitiveDomains...)
+		out.CampaignPatterns = append(out.CampaignPatterns, src.CampaignPatterns...)
+		for k := range src.RogueUsers {
+			out.RogueUsers[k] = true
+		}
+		for k := range src.AllowIPs {
+			out.AllowIPs[k] = true
+		}
+		out.AllowCIDRs = append(out.AllowCIDRs, src.AllowCIDRs...)
+	}
+	return out
+}
+
+// SanitizeURL strips credentials and query parameters from a URL before logging or alerting.
+func SanitizeURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid-url>"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
 // LoadAndCompileDir validates and compiles all *.json files in dir.
-// If ANY file has invalid JSON or an invalid regex, an error is returned and nothing is swapped.
+// If dir is explicitly set and does not exist, or ANY file has invalid JSON/regex,
+// an error is returned and nothing is swapped.
 func LoadAndCompileDir(dir string) (*CompiledBundle, error) {
 	cb := EmptyBundle()
 	if dir == "" {
@@ -88,10 +142,7 @@ func LoadAndCompileDir(dir string) (*CompiledBundle, error) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return cb, nil
-		}
-		return nil, err
+		return nil, fmt.Errorf("read rules dir %q: %w", dir, err)
 	}
 	var files []string
 	for _, e := range entries {
@@ -115,22 +166,23 @@ func LoadAndCompileDir(dir string) (*CompiledBundle, error) {
 
 // FetchAndCompileURL downloads an HTTPS/GCS/S3 JSON bundle, verifies optional SHA-256, and compiles it.
 func FetchAndCompileURL(ctx context.Context, rawURL, expectedSHA256 string) (*CompiledBundle, error) {
+	safeURL := SanitizeURL(rawURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("bundle request %s: %w", safeURL, err)
 	}
 	c := &http.Client{Timeout: 10 * time.Second}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("bundle fetch %s: %w", safeURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("bundle fetch HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("bundle fetch %s HTTP %d", safeURL, resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("bundle read %s: %w", safeURL, err)
 	}
 	if expectedSHA256 != "" {
 		sum := sha256.Sum256(data)
@@ -140,7 +192,7 @@ func FetchAndCompileURL(ctx context.Context, rawURL, expectedSHA256 string) (*Co
 		}
 	}
 	cb := EmptyBundle()
-	if err := mergeBundleJSON(cb, data, rawURL); err != nil {
+	if err := mergeBundleJSON(cb, data, safeURL); err != nil {
 		return nil, err
 	}
 	cb.SourceCount = 1

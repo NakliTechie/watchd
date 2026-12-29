@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NakliTechie/watchd/internal/alert"
@@ -15,41 +16,60 @@ import (
 	"github.com/NakliTechie/watchd/internal/tailer"
 )
 
+const maxSlowTimestamps = 5000
+
 var (
 	reRowsExamined = regexp.MustCompile(`Rows_examined:\s*(\d+)`)
 	reDangerousSQL = regexp.MustCompile(`(?i)\b(information_schema|into\s+outfile|into\s+dumpfile|load_file\s*\()`)
 )
 
 type Monitor struct {
-	cfg        config.DBMonitorCfg
-	disp       *alert.Dispatcher
-	mu         sync.Mutex
-	slowTimes  []time.Time
-	lastQ      float64
-	lastBytes  float64
-	lastPoll   time.Time
-	qpsHistory []float64
-	conHistory []float64
+	cfg          config.DBMonitorCfg
+	disp         *alert.Dispatcher
+	linesScanned atomic.Int64
+	mu           sync.Mutex
+	slowTimes    []time.Time
+	lastQ        float64
+	lastBytes    float64
+	lastPoll     time.Time
+	qpsHistory   []float64
+	conHistory   []float64
 }
 
 func New(cfg config.DBMonitorCfg, disp *alert.Dispatcher) *Monitor {
 	return &Monitor{cfg: cfg, disp: disp}
 }
 
+func (m *Monitor) LinesScanned() int64 {
+	return m.linesScanned.Load()
+}
+
+// Run blocks until ctx is cancelled so callers can join it cleanly before shutting down the dispatcher.
 func (m *Monitor) Run(ctx context.Context) {
 	if !m.cfg.Enabled {
 		return
 	}
+	var wg sync.WaitGroup
 	if m.cfg.SlowLogPath != "" {
-		go tailer.Tail(ctx, m.cfg.SlowLogPath, m.ProcessSlowLogLine)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tailer.Tail(ctx, m.cfg.SlowLogPath, m.ProcessSlowLogLine)
+		}()
 	}
-	if m.cfg.PollMySQLStatus && m.cfg.MySQLCommand != "" {
-		go m.pollStatusLoop(ctx)
+	if m.cfg.PollMySQLStatus && len(m.cfg.MySQLCommand) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.pollStatusLoop(ctx)
+		}()
 	}
+	wg.Wait()
 }
 
 // ProcessSlowLogLine inspects a MySQL slow or general log line for DB-01 patterns.
 func (m *Monitor) ProcessSlowLogLine(line string) {
+	m.linesScanned.Add(1)
 	now := time.Now()
 	if mm := reRowsExamined.FindStringSubmatch(line); len(mm) == 2 {
 		rows, _ := strconv.ParseInt(mm[1], 10, 64)
@@ -58,12 +78,14 @@ func (m *Monitor) ProcessSlowLogLine(line string) {
 				RuleID:   "DB-01",
 				Severity: "P0",
 				Title:    "MySQL Bulk Scan / Dump Spike (Rows_examined)",
-				Details:  fmt.Sprintf("Single query examined %d rows (threshold %d): %s", rows, m.cfg.RowsExaminedAlert, trunc(line, 180)),
+				Details:  fmt.Sprintf("Single query examined %d rows (threshold %d)", rows, m.cfg.RowsExaminedAlert),
 				DedupKey: "rows_examined",
 			})
 		}
 		m.mu.Lock()
-		m.slowTimes = append(m.slowTimes, now)
+		if len(m.slowTimes) < maxSlowTimestamps {
+			m.slowTimes = append(m.slowTimes, now)
+		}
 		cutoff := now.Add(-1 * time.Minute)
 		keep := m.slowTimes[:0]
 		for _, t := range m.slowTimes {
@@ -84,13 +106,13 @@ func (m *Monitor) ProcessSlowLogLine(line string) {
 			})
 		}
 	}
-	if reDangerousSQL.MatchString(line) {
+	if kw := reDangerousSQL.FindString(line); kw != "" {
 		m.disp.Emit(alert.Event{
 			RuleID:   "DB-01",
 			Severity: "P0",
 			Title:    "Dangerous DB Query (information_schema / OUTFILE / LOAD_FILE)",
-			Details:  trunc(line, 220),
-			DedupKey: "dangerous_sql",
+			Details:  fmt.Sprintf("Matched dangerous SQL keyword %q", strings.TrimSpace(kw)),
+			DedupKey: "dangerous_sql|" + strings.ToLower(strings.TrimSpace(kw)),
 		})
 	}
 }
@@ -107,7 +129,9 @@ func (m *Monitor) pollStatusLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tk.C:
-			out, err := exec.CommandContext(ctx, "sh", "-c", m.cfg.MySQLCommand).Output()
+			pollCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			out, err := exec.CommandContext(pollCtx, m.cfg.MySQLCommand[0], m.cfg.MySQLCommand[1:]...).Output()
+			cancel()
 			if err != nil {
 				continue
 			}
@@ -200,11 +224,4 @@ func mean(s []float64) float64 {
 		sum += v
 	}
 	return sum / float64(len(s))
-}
-
-func trunc(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
 }

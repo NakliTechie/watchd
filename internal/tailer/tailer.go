@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const maxTailLineBytes = 1024 * 1024 // 1 MiB hard cap per live log line
+
 // ReplayFile reads a plain or .gz file line-by-line (for offline verification / CI tests).
 func ReplayFile(path string, onLine func(string)) error {
 	f, err := os.Open(path)
@@ -37,12 +39,14 @@ func ReplayFile(path string, onLine func(string)) error {
 	return sc.Err()
 }
 
-// Tail follows a live log file from EOF, handling logrotate (inode change) and truncation.
+// Tail follows a live log file from EOF, preserving partial lines across reads,
+// bounding line memory, and handling logrotate (inode change) and truncation.
 func Tail(ctx context.Context, path string, onLine func(string)) {
 	var f *os.File
 	var reader *bufio.Reader
 	var curInode uint64
 	var offset int64
+	var partial strings.Builder
 
 	openFile := func(seekEnd bool) bool {
 		nf, err := os.Open(path)
@@ -59,6 +63,7 @@ func Tail(ctx context.Context, path string, onLine func(string)) {
 		}
 		f = nf
 		curInode = fileInode(st)
+		partial.Reset()
 		if seekEnd {
 			offset, _ = f.Seek(0, io.SeekEnd)
 		} else {
@@ -87,10 +92,21 @@ func Tail(ctx context.Context, path string, onLine func(string)) {
 				continue
 			}
 			for {
-				line, err := reader.ReadString('\n')
-				if len(line) > 0 {
-					offset += int64(len(line))
-					onLine(strings.TrimRight(line, "\r\n"))
+				chunk, err := reader.ReadString('\n')
+				if len(chunk) > 0 {
+					offset += int64(len(chunk))
+					if partial.Len()+len(chunk) > maxTailLineBytes {
+						remaining := maxTailLineBytes - partial.Len()
+						if remaining > 0 {
+							partial.WriteString(chunk[:remaining])
+						}
+					} else {
+						partial.WriteString(chunk)
+					}
+					if strings.HasSuffix(chunk, "\n") {
+						onLine(strings.TrimRight(partial.String(), "\r\n"))
+						partial.Reset()
+					}
 				}
 				if err != nil {
 					break
@@ -101,6 +117,10 @@ func Tail(ctx context.Context, path string, onLine func(string)) {
 				continue
 			}
 			if fileInode(st) != curInode || st.Size() < offset {
+				if partial.Len() > 0 {
+					onLine(strings.TrimRight(partial.String(), "\r\n"))
+					partial.Reset()
+				}
 				openFile(false)
 			}
 		}

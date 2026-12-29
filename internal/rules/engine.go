@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -37,6 +38,8 @@ type Engine struct {
 	disp             *alert.Dispatcher
 	allowIPs         map[string]bool
 	allowCIDRs       []*net.IPNet
+	trustedLBAddrs   map[netip.Addr]bool
+	trustedLBPref    []netip.Prefix
 	qaAccounts       map[string]bool
 	attackerIPs      map[string]bool
 	plantedKeys      map[string]bool
@@ -49,6 +52,9 @@ type Engine struct {
 	forgedSet        map[string]bool
 	maxMapSize       int
 
+	bundleMu     sync.Mutex
+	localBundle  *CompiledBundle
+	remoteBundle *CompiledBundle
 	bundle       atomic.Pointer[CompiledBundle]
 	linesScanned atomic.Int64
 
@@ -74,31 +80,42 @@ func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
 		maxCap = 10000
 	}
 	e := &Engine{
-		cfg:           cfg,
-		disp:          disp,
-		allowIPs:      toSet(cfg.Allowlist.IPs),
-		qaAccounts:    toSet(cfg.Allowlist.QAAccounts),
-		attackerIPs:   toSet(cfg.IOCs.AttackerIPs),
-		plantedKeys:   toSet(cfg.IOCs.PlantedKeys),
-		leakedKeys:    toSet(cfg.IOCs.LeakedKeys),
-		canaryKeys:    toSet(cfg.IOCs.CanaryKeys),
-		tier0Accts:    toSet(cfg.IOCs.Tier0Accounts),
-		rogueUsers:    toLowerSet(cfg.IOCs.RogueUsers),
-		forgedSet:     toSet([]string{"1.1.1.1", "8.8.8.8", "8.8.4.4", "1.2.3.4", "127.0.0.1", "10.0.0.1", "0.0.0.0"}),
-		maxMapSize:    maxCap,
-		slash24Seen:   make(map[string]map[string]time.Time),
-		ipBindAccts:   make(map[string]map[string]time.Time),
-		sprayAccts:    make(map[string]map[string]time.Time),
-		mailSendAccts: make(map[string]map[string]time.Time),
-		logOffsets:    make(map[string]map[string]time.Time),
-		logRate:       make(map[string][]time.Time),
-		smtpAccts:     make(map[string]map[string]time.Time),
-		smtpAuthFails: make(map[string][]time.Time),
-		smtpAuthUsers: make(map[string]map[string]time.Time),
-		sshAuthFails:  make(map[string][]time.Time),
-		twoFAAccts:    make(map[string]map[string]time.Time),
-		keyNameAccts:  make(map[string]map[string]time.Time),
-		keyUpdTimes:   make(map[string][]time.Time),
+		cfg:            cfg,
+		disp:           disp,
+		allowIPs:       toSet(cfg.Allowlist.IPs),
+		trustedLBAddrs: make(map[netip.Addr]bool),
+		qaAccounts:     toSet(cfg.Allowlist.QAAccounts),
+		attackerIPs:    toSet(cfg.IOCs.AttackerIPs),
+		plantedKeys:    toSet(cfg.IOCs.PlantedKeys),
+		leakedKeys:     toSet(cfg.IOCs.LeakedKeys),
+		canaryKeys:     toSet(cfg.IOCs.CanaryKeys),
+		tier0Accts:     toSet(cfg.IOCs.Tier0Accounts),
+		rogueUsers:     toLowerSet(cfg.IOCs.RogueUsers),
+		forgedSet:      toSet([]string{"1.1.1.1", "8.8.8.8", "8.8.4.4", "1.2.3.4", "127.0.0.1", "10.0.0.1", "0.0.0.0"}),
+		maxMapSize:     maxCap,
+		localBundle:    EmptyBundle(),
+		remoteBundle:   EmptyBundle(),
+		slash24Seen:    make(map[string]map[string]time.Time),
+		ipBindAccts:    make(map[string]map[string]time.Time),
+		sprayAccts:     make(map[string]map[string]time.Time),
+		mailSendAccts:  make(map[string]map[string]time.Time),
+		logOffsets:     make(map[string]map[string]time.Time),
+		logRate:        make(map[string][]time.Time),
+		smtpAccts:      make(map[string]map[string]time.Time),
+		smtpAuthFails:  make(map[string][]time.Time),
+		smtpAuthUsers:  make(map[string]map[string]time.Time),
+		sshAuthFails:   make(map[string][]time.Time),
+		twoFAAccts:     make(map[string]map[string]time.Time),
+		keyNameAccts:   make(map[string]map[string]time.Time),
+		keyUpdTimes:    make(map[string][]time.Time),
+	}
+	for _, lb := range cfg.TrustedLBIPs {
+		s := strings.TrimSpace(lb)
+		if addr, err := netip.ParseAddr(s); err == nil {
+			e.trustedLBAddrs[addr.Unmap()] = true
+		} else if pref, err := netip.ParsePrefix(s); err == nil {
+			e.trustedLBPref = append(e.trustedLBPref, pref)
+		}
 	}
 	for _, d := range cfg.IOCs.SensitiveDomains {
 		if s := strings.ToLower(strings.TrimSpace(d)); s != "" {
@@ -134,8 +151,7 @@ func (e *Engine) LoadedCustomRules() int {
 	return len(b.RegexRules)
 }
 
-// ReloadRulesDir validates and atomically swaps rules.d/*.json.
-// On error, the previous valid bundle stays active and WATCHER-CONFIG-ERR is emitted.
+// ReloadRulesDir validates and atomically swaps local rules.d/*.json, preserving any active remote bundle.
 func (e *Engine) ReloadRulesDir(dir string) error {
 	cb, err := LoadAndCompileDir(dir)
 	if err != nil {
@@ -148,8 +164,21 @@ func (e *Engine) ReloadRulesDir(dir string) error {
 		})
 		return err
 	}
-	e.bundle.Store(cb)
+	e.bundleMu.Lock()
+	e.localBundle = cb
+	merged := MergeBundles(e.localBundle, e.remoteBundle)
+	e.bundleMu.Unlock()
+	e.bundle.Store(merged)
 	return nil
+}
+
+// UpdateRemoteBundle atomically updates the remote bundle snapshot while preserving local rules.d rules.
+func (e *Engine) UpdateRemoteBundle(cb *CompiledBundle) {
+	e.bundleMu.Lock()
+	e.remoteBundle = cb
+	merged := MergeBundles(e.localBundle, e.remoteBundle)
+	e.bundleMu.Unlock()
+	e.bundle.Store(merged)
 }
 
 // StartHotReloader watches RulesDir mtime and optional BundleURL for zero-restart updates.
@@ -188,14 +217,14 @@ func (e *Engine) StartHotReloader(ctx context.Context) {
 			}
 		case <-urlCh:
 			if cb, err := FetchAndCompileURL(ctx, e.cfg.BundleURL, e.cfg.BundleSHA256); err == nil {
-				e.bundle.Store(cb)
+				e.UpdateRemoteBundle(cb)
 			} else {
 				e.disp.Emit(alert.Event{
 					RuleID:   "WATCHER-CONFIG-ERR",
 					Severity: "P1",
 					Title:    "Remote Rule Bundle Poll Failed (Kept Last Known Good)",
 					Details:  err.Error(),
-					DedupKey: e.cfg.BundleURL,
+					DedupKey: SanitizeURL(e.cfg.BundleURL),
 				})
 			}
 		}
@@ -239,7 +268,8 @@ func (e *Engine) WindowMapSizes() int {
 	defer e.mu.Unlock()
 	return len(e.slash24Seen) + len(e.ipBindAccts) + len(e.sprayAccts) +
 		len(e.mailSendAccts) + len(e.logOffsets) + len(e.logRate) +
-		len(e.smtpAccts) + len(e.twoFAAccts) + len(e.keyNameAccts) + len(e.keyUpdTimes)
+		len(e.smtpAccts) + len(e.smtpAuthFails) + len(e.smtpAuthUsers) +
+		len(e.sshAuthFails) + len(e.twoFAAccts) + len(e.keyNameAccts) + len(e.keyUpdTimes)
 }
 
 func pruneOuterMap(store map[string]map[string]time.Time, cutoff time.Time) {
@@ -418,19 +448,24 @@ func (e *Engine) evalCustomRegexes(logType, line string) {
 				RuleID:   cr.Def.ID,
 				Severity: cr.Def.Severity,
 				Title:    cr.Def.Title,
-				Details:  trunc(line, 200),
+				Details:  fmt.Sprintf("Matched custom rule %s on %s stream", cr.Def.ID, logType),
 				DedupKey: cr.Def.ID,
 			})
 		}
 	}
 }
 
-func (e *Engine) isTrustedLB(ipPrefix string) bool {
-	if ipPrefix == "" {
+func (e *Engine) isTrustedLB(ipStr string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
 		return false
 	}
-	for _, lb := range e.cfg.TrustedLBIPs {
-		if strings.HasPrefix(lb, ipPrefix) {
+	addr = addr.Unmap()
+	if e.trustedLBAddrs[addr] {
+		return true
+	}
+	for _, pref := range e.trustedLBPref {
+		if pref.Contains(addr) {
 			return true
 		}
 	}
@@ -475,23 +510,25 @@ func (e *Engine) processHTTPAPIRequest(line string, now time.Time) {
 		return
 	}
 	var obj struct {
-		ClientIP  string `json:"client_ip"`
-		UserAgent string `json:"user_agent"`
-		Path      string `json:"path"`
-		Method    string `json:"method"`
-		Headers   string `json:"headers"`
-		Body      string `json:"body"`
+		ClientIP  string          `json:"client_ip"`
+		UserAgent string          `json:"user_agent"`
+		Path      string          `json:"path"`
+		Method    string          `json:"method"`
+		Headers   json.RawMessage `json:"headers"`
+		Body      json.RawMessage `json:"body"`
 	}
 	if err := json.Unmarshal([]byte(payload), &obj); err != nil {
 		return
 	}
 
+	headersMap := parseHeadersRaw(obj.Headers)
+	bodyStr := parseBodyRaw(obj.Body)
 	cip := strings.TrimSpace(obj.ClientIP)
 	e.trackSlash24(cip, now)
 
 	// SPOOF-01: X-Forwarded-For 2nd-IP mismatch against trusted load balancer IPs
-	if len(e.cfg.TrustedLBIPs) > 0 {
-		if xff, ok := extractHeaderVal(obj.Headers, "X-Forwarded-For"); ok {
+	if len(e.trustedLBAddrs) > 0 || len(e.trustedLBPref) > 0 {
+		if xff, ok := getHeaderCI(headersMap, "X-Forwarded-For"); ok {
 			parts := strings.Split(xff, ",")
 			if len(parts) >= 2 {
 				second := strings.TrimSpace(parts[1])
@@ -500,8 +537,8 @@ func (e *Engine) processHTTPAPIRequest(line string, now time.Time) {
 						RuleID:   "SPOOF-01",
 						Severity: "P0",
 						Title:    "X-Forwarded-For IP Spoofing Detected",
-						Details:  fmt.Sprintf("claimed=%s real_2nd_ip=%s path=%s ua=%s xff=%s", strings.TrimSpace(parts[0]), second, obj.Path, obj.UserAgent, trunc(xff, 90)),
-						DedupKey: second + "|" + obj.Path,
+						Details:  fmt.Sprintf("claimed=%s real_2nd_ip=%s path=%s ua=%s", strings.TrimSpace(parts[0]), second, stripQuery(obj.Path), trunc(obj.UserAgent, 64)),
+						DedupKey: second + "|" + stripQuery(obj.Path),
 					})
 				}
 			}
@@ -514,30 +551,29 @@ func (e *Engine) processHTTPAPIRequest(line string, now time.Time) {
 			RuleID:   "SPOOF-02",
 			Severity: "P0",
 			Title:    "Forged / Impossible Client IP",
-			Details:  fmt.Sprintf("client_ip=%s path=%s method=%s ua=%s", cip, obj.Path, obj.Method, obj.UserAgent),
+			Details:  fmt.Sprintf("client_ip=%s path=%s method=%s ua=%s", cip, stripQuery(obj.Path), obj.Method, trunc(obj.UserAgent, 64)),
 			DedupKey: cip,
 		})
 	}
 
 	// SPOOF-03: Direct origin hit bypassing expected load balancer Via header
-	expectedVia := e.cfg.ExpectedViaHeader
-	if expectedVia == "" {
-		expectedVia = "1.1 google"
-	}
-	if e.cfg.CheckLBVia && obj.Headers != "" && !strings.Contains(obj.Headers, expectedVia) && !e.isAllowlisted(cip) {
-		e.disp.Emit(alert.Event{
-			RuleID:   "SPOOF-03",
-			Severity: "P0",
-			Title:    "Direct Origin Hit Bypassing Load Balancer",
-			Details:  fmt.Sprintf("client_ip=%s path=%s missing expected Via header %q", cip, obj.Path, expectedVia),
-			DedupKey: cip,
-		})
+	if e.cfg.CheckLBVia && e.cfg.ExpectedViaHeader != "" && len(headersMap) > 0 && !e.isAllowlisted(cip) {
+		viaVal, _ := getHeaderCI(headersMap, "Via")
+		if !strings.Contains(viaVal, e.cfg.ExpectedViaHeader) {
+			e.disp.Emit(alert.Event{
+				RuleID:   "SPOOF-03",
+				Severity: "P0",
+				Title:    "Direct Origin Hit Bypassing Load Balancer",
+				Details:  fmt.Sprintf("client_ip=%s path=%s missing expected Via header %q", cip, stripQuery(obj.Path), e.cfg.ExpectedViaHeader),
+				DedupKey: cip,
+			})
+		}
 	}
 
 	// SQLI-01 / SQLI-05
-	if reSQLi.MatchString(obj.Body) || reSQLi.MatchString(obj.Path) {
+	if reSQLi.MatchString(bodyStr) || reSQLi.MatchString(obj.Path) {
 		rule := "SQLI-01"
-		low := strings.ToLower(obj.Body + obj.Path)
+		low := strings.ToLower(bodyStr + obj.Path)
 		if strings.Contains(low, "sleep(") || strings.Contains(low, "waitfor delay") || strings.Contains(low, "dbms_pipe") {
 			rule = "SQLI-05"
 		}
@@ -545,8 +581,8 @@ func (e *Engine) processHTTPAPIRequest(line string, now time.Time) {
 			RuleID:   rule,
 			Severity: "P0",
 			Title:    "SQL Injection Payload Detected",
-			Details:  fmt.Sprintf("ip=%s %s %s body=%s", cip, obj.Method, obj.Path, trunc(obj.Body, 180)),
-			DedupKey: cip + "|" + obj.Path,
+			Details:  fmt.Sprintf("ip=%s %s %s", cip, obj.Method, stripQuery(obj.Path)),
+			DedupKey: cip + "|" + stripQuery(obj.Path),
 		})
 	}
 
@@ -556,78 +592,77 @@ func (e *Engine) processHTTPAPIRequest(line string, now time.Time) {
 			RuleID:   "SQLI-04",
 			Severity: "P1",
 			Title:    "Security Scanner User-Agent Detected",
-			Details:  fmt.Sprintf("ip=%s ua=%s path=%s", cip, obj.UserAgent, obj.Path),
+			Details:  fmt.Sprintf("ip=%s ua=%s path=%s", cip, trunc(obj.UserAgent, 64), stripQuery(obj.Path)),
 			DedupKey: cip + "|" + obj.UserAgent,
 		})
 	}
 
 	// PERSIST-06: On-Behalf-Of sub-account impersonation header
-	if strings.Contains(obj.Headers, "On-Behalf-Of") && !e.isAllowlisted(cip) {
-		obo, _ := extractHeaderVal(obj.Headers, "On-Behalf-Of")
+	if obo, ok := getHeaderCI(headersMap, "On-Behalf-Of"); ok && obo != "" && !e.isAllowlisted(cip) {
 		e.disp.Emit(alert.Event{
 			RuleID:   "PERSIST-06",
 			Severity: "P1",
 			Title:    "On-Behalf-Of Sub-Account Header Used",
-			Details:  fmt.Sprintf("ip=%s on_behalf_of=%s path=%s ua=%s", cip, obo, obj.Path, obj.UserAgent),
+			Details:  fmt.Sprintf("ip=%s on_behalf_of=%s path=%s ua=%s", cip, trunc(obo, 64), stripQuery(obj.Path), trunc(obj.UserAgent, 64)),
 			DedupKey: cip + "|" + obo,
 		})
 	}
 
 	// PERSIST-07: Configured campaign / probe patterns
-	if e.matchesCampaign(obj.Body) || e.matchesCampaign(obj.Path) {
+	if e.matchesCampaign(bodyStr) || e.matchesCampaign(obj.Path) {
 		e.disp.Emit(alert.Event{
 			RuleID:   "PERSIST-07",
 			Severity: "P0",
 			Title:    "Configured Campaign / Probe Pattern Detected",
-			Details:  fmt.Sprintf("ip=%s %s %s body=%s", cip, obj.Method, obj.Path, trunc(obj.Body, 180)),
-			DedupKey: cip,
+			Details:  fmt.Sprintf("ip=%s %s %s", cip, obj.Method, stripQuery(obj.Path)),
+			DedupKey: cip + "|" + stripQuery(obj.Path),
 		})
 	}
 
 	// PERSIST-02 / PERSIST-03: Domain registration checks
 	if strings.Contains(obj.Path, "/domains") && obj.Method == "POST" {
-		if e.isSensitiveDomain(obj.Body) {
+		if e.isSensitiveDomain(bodyStr) {
 			e.disp.Emit(alert.Event{
 				RuleID:   "PERSIST-02",
 				Severity: "P0",
 				Title:    "Sensitive / Protected Domain Added via API",
-				Details:  fmt.Sprintf("ip=%s path=%s body=%s", cip, obj.Path, trunc(obj.Body, 160)),
-				DedupKey: cip + "|" + obj.Body,
+				Details:  fmt.Sprintf("ip=%s path=%s", cip, stripQuery(obj.Path)),
+				DedupKey: cip + "|sensitive_domain",
 			})
-		} else if reProbeDomain.MatchString(obj.Body) {
+		} else if reProbeDomain.MatchString(bodyStr) {
 			e.disp.Emit(alert.Event{
 				RuleID:   "PERSIST-03",
 				Severity: "P0",
 				Title:    "Synthetic Probe Domain Added via API",
-				Details:  fmt.Sprintf("ip=%s path=%s body=%s", cip, obj.Path, trunc(obj.Body, 160)),
-				DedupKey: cip + "|" + obj.Body,
+				Details:  fmt.Sprintf("ip=%s path=%s", cip, stripQuery(obj.Path)),
+				DedupKey: cip + "|probe_domain",
 			})
 		}
 	}
 
-	// WEBHOOK-01: Suspicious webhook redirect (raw IP, ngrok, webhook.site, pipedream, oast)
+	// WEBHOOK-01: Suspicious webhook redirect
 	if strings.Contains(obj.Path, "/webhooks") && (obj.Method == "POST" || obj.Method == "PUT" || obj.Method == "PATCH") {
-		if reWebhookURL.MatchString(obj.Body) && !e.isAllowlisted(cip) {
+		if reWebhookURL.MatchString(bodyStr) && !e.isAllowlisted(cip) {
 			e.disp.Emit(alert.Event{
 				RuleID:   "WEBHOOK-01",
 				Severity: "P0",
 				Title:    "Suspicious Webhook Redirect / Relay Destination",
-				Details:  fmt.Sprintf("ip=%s %s %s body=%s", cip, obj.Method, obj.Path, trunc(obj.Body, 180)),
-				DedupKey: cip + "|" + obj.Path,
+				Details:  fmt.Sprintf("ip=%s %s %s", cip, obj.Method, stripQuery(obj.Path)),
+				DedupKey: cip + "|" + stripQuery(obj.Path),
 			})
 		}
 	}
 
 	// EGRESS-07: Spoofed sensitive sender domain on mail send endpoint
 	if strings.Contains(obj.Path, "/mail/send") && obj.Method == "POST" {
-		if fm := reFromEmail.FindStringSubmatch(obj.Body); len(fm) == 2 {
+		if fm := reFromEmail.FindStringSubmatch(bodyStr); len(fm) == 2 {
 			if e.isSensitiveDomain(fm[1]) && !e.isAllowlisted(cip) {
 				e.disp.Emit(alert.Event{
 					RuleID:   "EGRESS-07",
 					Severity: "P0",
 					Title:    "Spoofed Protected Sender Domain Attempt",
-					Details:  fmt.Sprintf("ip=%s from=%s body=%s", cip, fm[1], trunc(obj.Body, 160)),
-					DedupKey: cip + "|" + fm[1],
+					Details:  fmt.Sprintf("ip=%s from_domain=%s", cip, extractDomain(fm[1])),
+					DedupKey: cip + "|" + extractDomain(fm[1]),
 				})
 			}
 		}
@@ -639,7 +674,7 @@ func (e *Engine) processHTTPAPIRequest(line string, now time.Time) {
 			RuleID:   "IOC-01",
 			Severity: "P0",
 			Title:    "Known Attacker IP Seen in API Logs",
-			Details:  fmt.Sprintf("ip=%s %s %s ua=%s", cip, obj.Method, obj.Path, obj.UserAgent),
+			Details:  fmt.Sprintf("ip=%s %s %s ua=%s", cip, obj.Method, stripQuery(obj.Path), trunc(obj.UserAgent, 64)),
 			DedupKey: cip,
 		})
 	}
@@ -672,7 +707,7 @@ func (e *Engine) processIPBindRejected(line string, now time.Time) {
 			RuleID:   "IPBIND-02",
 			Severity: "P1",
 			Title:    "IP-Binding Rejection on Tier-0 Account or Leaked Key",
-			Details:  fmt.Sprintf("ip=%s user=%s key=%s", ip, obj.Username, obj.APIName),
+			Details:  fmt.Sprintf("ip=%s user=%s key=%s", ip, obj.Username, alert.MaskSecret(obj.APIName)),
 			DedupKey: ip + "|" + obj.Username,
 		})
 	}
@@ -683,7 +718,7 @@ func (e *Engine) processIPBindRejected(line string, now time.Time) {
 			RuleID:   "IPBIND-01",
 			Severity: "P1",
 			Title:    "Multi-Account IP-Binding Rejections from Unknown IP",
-			Details:  fmt.Sprintf("ip=%s rejected across %d accounts in 24h (latest user=%s key=%s)", ip, cnt, obj.Username, obj.APIName),
+			Details:  fmt.Sprintf("ip=%s rejected across %d accounts in 24h (latest user=%s)", ip, cnt, obj.Username),
 			DedupKey: ip,
 		})
 	}
@@ -711,7 +746,7 @@ func (e *Engine) ProcessAuditDelimLine(line string) {
 			RuleID:   "PERSIST-07",
 			Severity: "P0",
 			Title:    "Configured Campaign / Probe Pattern in Audit Stream",
-			Details:  fmt.Sprintf("ip=%s cid=%s key=%s path=%s", ip, cid, kname, trunc(pth, 160)),
+			Details:  fmt.Sprintf("ip=%s cid=%s path=%s", ip, cid, stripQuery(pth)),
 			DedupKey: ip + "|" + cid,
 		})
 	}
@@ -730,7 +765,7 @@ func (e *Engine) ProcessAuditDelimLine(line string) {
 				RuleID:   "EGRESS-02",
 				Severity: "P1",
 				Title:    "Multi-Account Mail Send Spraying from Unfamiliar IP",
-				Details:  fmt.Sprintf("ip=%s sent mail across %d distinct accounts in 1h (latest cid=%s key=%s)", ip, cnt, cid, kname),
+				Details:  fmt.Sprintf("ip=%s sent mail across %d distinct accounts in 1h (latest cid=%s)", ip, cnt, cid),
 				DedupKey: ip,
 			})
 		}
@@ -744,7 +779,6 @@ func (e *Engine) processLogsEndpoint(cid, kname, pth, ip string, now time.Time) 
 	}
 	q, _ := url.ParseQuery(qs)
 
-	// 1. SQLI-01 / SQLI-05 in log query parameters
 	for _, param := range []string{"subject", "email", "rcptEmail", "search", "fromaddress", "query", "filter"} {
 		val := q.Get(param)
 		if val == "" {
@@ -760,7 +794,7 @@ func (e *Engine) processLogsEndpoint(cid, kname, pth, ip string, now time.Time) 
 				RuleID:   rule,
 				Severity: "P0",
 				Title:    "SQL Injection in Logs Query Parameter",
-				Details:  fmt.Sprintf("ip=%s cid=%s key=%s %s=%s", ip, cid, kname, param, trunc(val, 140)),
+				Details:  fmt.Sprintf("ip=%s cid=%s param=%s", ip, cid, param),
 				DedupKey: ip + "|" + param,
 			})
 		}
@@ -770,37 +804,34 @@ func (e *Engine) processLogsEndpoint(cid, kname, pth, ip string, now time.Time) 
 		return
 	}
 
-	// 2. EGRESS-08a: Large page size
 	if limStr := q.Get("limit"); limStr != "" {
 		if lim, err := strconv.Atoi(limStr); err == nil && lim >= e.cfg.Thresholds.LogsLimitAlert {
 			e.disp.Emit(alert.Event{
 				RuleID:   "EGRESS-08",
 				Severity: "P0",
 				Title:    "Mass Log Scraping (Large Page Limit)",
-				Details:  fmt.Sprintf("ip=%s cid=%s key=%s limit=%d path=%s", ip, cid, kname, lim, trunc(pth, 140)),
+				Details:  fmt.Sprintf("ip=%s cid=%s limit=%d path=%s", ip, cid, lim, stripQuery(pth)),
 				DedupKey: ip + "|limit",
 			})
 		}
 	}
 
-	// 3. EGRESS-08b: Incrementing pagination
 	if off := strings.TrimSpace(q.Get("offset")); off != "" && off != "0" {
 		cntIP := e.trackWindowMap(e.logOffsets, "ip:"+ip, off, 5*time.Minute, now)
-		cntKey := e.trackWindowMap(e.logOffsets, "key:"+kname, off, 5*time.Minute, now)
+		cntKey := e.trackWindowMap(e.logOffsets, "key:"+alert.MaskSecret(kname), off, 5*time.Minute, now)
 		if cntIP >= e.cfg.Thresholds.LogsOffsetsPer5m || cntKey >= e.cfg.Thresholds.LogsOffsetsPer5m {
 			e.disp.Emit(alert.Event{
 				RuleID:   "EGRESS-08",
 				Severity: "P0",
 				Title:    "Mass Paginated Log Scraping Detected",
-				Details:  fmt.Sprintf("ip=%s cid=%s key=%s hit %d/%d distinct non-zero offsets in 5m (latest offset=%s)", ip, cid, kname, cntIP, cntKey, off),
-				DedupKey: ip + "|" + kname + "|offset",
+				Details:  fmt.Sprintf("ip=%s cid=%s hit %d/%d distinct non-zero offsets in 5m (latest offset=%s)", ip, cid, cntIP, cntKey, off),
+				DedupKey: ip + "|" + alert.MaskSecret(kname) + "|offset",
 			})
 		}
 	}
 
-	// 4. EGRESS-08c: High velocity
 	rateIP := e.trackRateSlice(e.logRate, "ip:"+ip, 1*time.Minute, now)
-	rateKey := e.trackRateSlice(e.logRate, "key:"+kname, 1*time.Minute, now)
+	rateKey := e.trackRateSlice(e.logRate, "key:"+alert.MaskSecret(kname), 1*time.Minute, now)
 	maxRate := rateIP
 	if rateKey > maxRate {
 		maxRate = rateKey
@@ -814,12 +845,11 @@ func (e *Engine) processLogsEndpoint(cid, kname, pth, ip string, now time.Time) 
 			RuleID:   "EGRESS-08",
 			Severity: sev,
 			Title:    "High-Velocity Log Endpoint Scraping",
-			Details:  fmt.Sprintf("ip=%s cid=%s key=%s made %d log calls in 60s (threshold %d)", ip, cid, kname, maxRate, e.cfg.Thresholds.LogsCallsPerMin),
+			Details:  fmt.Sprintf("ip=%s cid=%s made %d log calls in 60s (threshold %d)", ip, cid, maxRate, e.cfg.Thresholds.LogsCallsPerMin),
 			DedupKey: ip + "|rate",
 		})
 	}
 
-	// 5. EGRESS-08d: Wide historical date sweep
 	if sd, ed := q.Get("startdate"), q.Get("enddate"); sd != "" && ed != "" {
 		t1, err1 := time.Parse("2006-01-02", sd[:minInt(10, len(sd))])
 		t2, err2 := time.Parse("2006-01-02", ed[:minInt(10, len(ed))])
@@ -830,7 +860,7 @@ func (e *Engine) processLogsEndpoint(cid, kname, pth, ip string, now time.Time) 
 					RuleID:   "EGRESS-08",
 					Severity: "P1",
 					Title:    "Wide Historical Log Date Sweep",
-					Details:  fmt.Sprintf("ip=%s cid=%s key=%s queried %d-day span (%s to %s)", ip, cid, kname, days, sd, ed),
+					Details:  fmt.Sprintf("ip=%s cid=%s queried %d-day span (%s to %s)", ip, cid, days, sd[:minInt(10, len(sd))], ed[:minInt(10, len(ed))]),
 					DedupKey: ip + "|datesweep",
 				})
 			}
@@ -862,7 +892,7 @@ func (e *Engine) ProcessAuditCSVLine(line string) {
 				RuleID:   "SQLI-02",
 				Severity: "P0",
 				Title:    "Encoded Data Exfiltration via APIKey Update",
-				Details:  fmt.Sprintf("cid=%s user=%s ip=%s key=%s", cid, user, ip, trunc(kname, 60)),
+				Details:  fmt.Sprintf("cid=%s user=%s ip=%s key=%s", cid, user, ip, alert.MaskSecret(kname)),
 				DedupKey: cid + "|" + ip,
 			})
 		}
@@ -871,7 +901,7 @@ func (e *Engine) ProcessAuditCSVLine(line string) {
 				RuleID:   "SQLI-01",
 				Severity: "P0",
 				Title:    "SQL Injection in Audit Log (APIKey UPDATE)",
-				Details:  fmt.Sprintf("cid=%s user=%s ip=%s desc=%s", cid, user, ip, trunc(desc, 140)),
+				Details:  fmt.Sprintf("cid=%s user=%s ip=%s", cid, user, ip),
 				DedupKey: cid + "|" + ip,
 			})
 		}
@@ -914,14 +944,14 @@ func (e *Engine) ProcessAuditCSVLine(line string) {
 	}
 
 	if mod == "APIKey" && action == "CREATE" && status == "SUCCESS" && kname != "" {
-		cnt := e.trackWindowMap(e.keyNameAccts, kname, cid, 24*time.Hour, now)
+		cnt := e.trackWindowMap(e.keyNameAccts, alert.MaskSecret(kname), cid, 24*time.Hour, now)
 		if cnt >= e.cfg.Thresholds.SameKeyNameAccountsPer24h {
 			e.disp.Emit(alert.Event{
 				RuleID:   "PERSIST-01",
 				Severity: "P0",
 				Title:    "Mass API Key Planting (Identical Key Name Across Accounts)",
-				Details:  fmt.Sprintf("key_name=%s created across %d accounts in 24h (latest cid=%s ip=%s)", kname, cnt, cid, ip),
-				DedupKey: kname,
+				Details:  fmt.Sprintf("key=%s created across %d accounts in 24h (latest cid=%s ip=%s)", alert.MaskSecret(kname), cnt, cid, ip),
+				DedupKey: alert.MaskSecret(kname),
 			})
 		}
 	}
@@ -932,7 +962,7 @@ func (e *Engine) ProcessAuditCSVLine(line string) {
 				RuleID:   "WEBHOOK-01",
 				Severity: "P0",
 				Title:    "Suspicious / Tier-0 Webhook Added or Modified",
-				Details:  fmt.Sprintf("cid=%s user=%s ip=%s desc=%s new=%s", cid, user, ip, trunc(desc, 100), trunc(newVal, 100)),
+				Details:  fmt.Sprintf("cid=%s user=%s ip=%s action=%s", cid, user, ip, action),
 				DedupKey: cid + "|" + ip,
 			})
 		}
@@ -982,7 +1012,7 @@ func (e *Engine) ProcessSMTPLine(line string) {
 				RuleID:   "SMTP-02",
 				Severity: "P0",
 				Title:    "Unauthorised SMTP Relay Login (Attacker IP or Tier-0 Account)",
-				Details:  fmt.Sprintf("ip=%s user=%s line=%s", ip, user, trunc(line, 160)),
+				Details:  fmt.Sprintf("ip=%s user=%s", ip, user),
 				DedupKey: ip + "|" + user,
 			})
 		}
@@ -1038,7 +1068,7 @@ func (e *Engine) ProcessSSHAuthLine(line string) {
 				RuleID:   "SSH-02",
 				Severity: "P0",
 				Title:    "Rogue / Attacker SSH Login Accepted on Linux Host",
-				Details:  fmt.Sprintf("user=%s ip=%s line=%s", user, ip, trunc(line, 160)),
+				Details:  fmt.Sprintf("user=%s ip=%s", user, ip),
 				DedupKey: user + "|" + ip,
 			})
 		}
@@ -1046,6 +1076,9 @@ func (e *Engine) ProcessSSHAuthLine(line string) {
 }
 
 func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now time.Time) {
+	maskedKey := alert.MaskSecret(kname)
+	safePath := stripQuery(pth)
+
 	if e.isCanaryKey(kname) {
 		e.disp.Emit(alert.Event{
 			RuleID:     "CANARY-01",
@@ -1053,8 +1086,8 @@ func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now 
 			Verdict:    "CONFIRMED_HOSTILE",
 			Confidence: 100,
 			Title:      "Honeypot Canary API Key Touched (" + src + ")",
-			Details:    fmt.Sprintf("canary_key=%s cid=%s ip=%s path=%s ua=%s", kname, cid, ip, pth, ua),
-			DedupKey:   kname + "|" + ip,
+			Details:    fmt.Sprintf("canary=%s cid=%s ip=%s path=%s ua=%s", maskedKey, cid, ip, safePath, trunc(ua, 64)),
+			DedupKey:   maskedKey + "|" + ip,
 		})
 	}
 	if e.isForgedIP(ip) && !e.isAllowlisted(ip) {
@@ -1062,7 +1095,7 @@ func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now 
 			RuleID:   "SPOOF-02",
 			Severity: "P0",
 			Title:    "Forged / Impossible IP in " + src,
-			Details:  fmt.Sprintf("ip=%s cid=%s key=%s path=%s", ip, cid, kname, pth),
+			Details:  fmt.Sprintf("ip=%s cid=%s path=%s", ip, cid, safePath),
 			DedupKey: ip,
 		})
 	}
@@ -1071,7 +1104,7 @@ func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now 
 			RuleID:   "IOC-01",
 			Severity: "P0",
 			Title:    "Known Attacker IP Activity (" + src + ")",
-			Details:  fmt.Sprintf("ip=%s cid=%s key=%s path=%s", ip, cid, kname, pth),
+			Details:  fmt.Sprintf("ip=%s cid=%s path=%s", ip, cid, safePath),
 			DedupKey: ip,
 		})
 	}
@@ -1080,8 +1113,8 @@ func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now 
 			RuleID:   "IOC-02",
 			Severity: "P0",
 			Title:    "Attacker-Planted API Key Used (" + src + ")",
-			Details:  fmt.Sprintf("key=%s cid=%s ip=%s path=%s", kname, cid, ip, pth),
-			DedupKey: kname + "|" + ip,
+			Details:  fmt.Sprintf("key=%s cid=%s ip=%s path=%s", maskedKey, cid, ip, safePath),
+			DedupKey: maskedKey + "|" + ip,
 		})
 	}
 	if e.isLeakedKey(kname) && !e.isAllowlisted(ip) {
@@ -1089,8 +1122,8 @@ func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now 
 			RuleID:   "IOC-03",
 			Severity: "P0",
 			Title:    "Leaked Internal Key Used from Non-Allowlisted IP",
-			Details:  fmt.Sprintf("key=%s cid=%s ip=%s path=%s", kname, cid, ip, pth),
-			DedupKey: kname + "|" + ip,
+			Details:  fmt.Sprintf("key=%s cid=%s ip=%s path=%s", maskedKey, cid, ip, safePath),
+			DedupKey: maskedKey + "|" + ip,
 		})
 	}
 	if ua != "" && reBadUA.MatchString(ua) {
@@ -1098,7 +1131,7 @@ func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now 
 			RuleID:   "SQLI-04",
 			Severity: "P1",
 			Title:    "Scanner User-Agent (" + src + ")",
-			Details:  fmt.Sprintf("ip=%s ua=%s cid=%s path=%s", ip, ua, cid, pth),
+			Details:  fmt.Sprintf("ip=%s ua=%s cid=%s path=%s", ip, trunc(ua, 64), cid, safePath),
 			DedupKey: ip + "|" + ua,
 		})
 	}
@@ -1113,7 +1146,7 @@ func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now 
 				RuleID:   "SPRAY-01",
 				Severity: sev,
 				Title:    "Cross-Account API Key Spraying",
-				Details:  fmt.Sprintf("ip=%s touched %d distinct accounts in 10m (latest cid=%s key=%s)", ip, cnt, cid, kname),
+				Details:  fmt.Sprintf("ip=%s touched %d distinct accounts in 10m (latest cid=%s)", ip, cnt, cid),
 				DedupKey: ip,
 			})
 		}
@@ -1163,14 +1196,14 @@ func (e *Engine) trackWindowMap(store map[string]map[string]time.Time, outer, in
 		m = make(map[string]time.Time)
 		store[outer] = m
 	}
-	if len(m) < 2000 {
-		m[inner] = now
-	}
 	cutoff := now.Add(-win)
 	for k, t := range m {
 		if t.Before(cutoff) {
 			delete(m, k)
 		}
+	}
+	if len(m) < 2000 || m[inner] != (time.Time{}) {
+		m[inner] = now
 	}
 	return len(m)
 }
@@ -1194,13 +1227,16 @@ func (e *Engine) trackRateSlice(store map[string][]time.Time, key string, win ti
 			}
 		}
 	}
-	ts := append(store[key], now)
+	ts := store[key]
 	cut := now.Add(-win)
 	keep := ts[:0]
 	for _, t := range ts {
 		if t.After(cut) {
 			keep = append(keep, t)
 		}
+	}
+	if len(keep) < 2000 {
+		keep = append(keep, now)
 	}
 	store[key] = keep
 	return len(keep)
@@ -1212,6 +1248,54 @@ func extractJSONPart(line string) string {
 		return ""
 	}
 	return line[idx:]
+}
+
+func parseHeadersRaw(raw json.RawMessage) map[string]string {
+	out := make(map[string]string)
+	if len(raw) == 0 || string(raw) == "null" {
+		return out
+	}
+	// Case 1: JSON object {"X-Forwarded-For": "..."}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil && obj != nil {
+		for k, v := range obj {
+			out[strings.ToLower(k)] = fmt.Sprint(v)
+		}
+		return out
+	}
+	// Case 2: String-encoded JSON headers "{\"X-Forwarded-For\":\"...\"}"
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil && s != "" {
+		if err := json.Unmarshal([]byte(s), &obj); err == nil && obj != nil {
+			for k, v := range obj {
+				out[strings.ToLower(k)] = fmt.Sprint(v)
+			}
+			return out
+		}
+		// Fallback for truncated header JSON strings
+		for _, k := range []string{"X-Forwarded-For", "Via", "On-Behalf-Of"} {
+			if v, ok := extractHeaderVal(s, k); ok {
+				out[strings.ToLower(k)] = v
+			}
+		}
+	}
+	return out
+}
+
+func parseBodyRaw(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return string(raw)
+}
+
+func getHeaderCI(h map[string]string, key string) (string, bool) {
+	v, ok := h[strings.ToLower(key)]
+	return v, ok
 }
 
 func extractHeaderVal(headersJSON, key string) (string, bool) {
@@ -1230,6 +1314,20 @@ func extractHeaderVal(headersJSON, key string) (string, bool) {
 		end = i
 	}
 	return rest[:end], true
+}
+
+func stripQuery(pth string) string {
+	if idx := strings.IndexByte(pth, '?'); idx != -1 {
+		return pth[:idx]
+	}
+	return pth
+}
+
+func extractDomain(email string) string {
+	if idx := strings.LastIndexByte(email, '@'); idx != -1 && idx+1 < len(email) {
+		return strings.ToLower(strings.TrimSpace(email[idx+1:]))
+	}
+	return "unknown"
 }
 
 func trunc(s string, n int) string {

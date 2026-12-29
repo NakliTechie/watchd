@@ -2,6 +2,8 @@ package alert
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,18 +14,34 @@ import (
 	"github.com/NakliTechie/watchd/internal/config"
 )
 
+const maxSeenEntries = 10000
+
 type Event struct {
 	Timestamp  string            `json:"timestamp"`
 	Host       string            `json:"host"`
 	RuleID     string            `json:"rule_id"`
-	Severity   string            `json:"severity"`             // P0, P1, P2
-	Verdict    string            `json:"verdict"`              // CONFIRMED_HOSTILE, SUSPICIOUS_VERIFY, INFO
-	Confidence int               `json:"confidence"`           // 0-100
+	Severity   string            `json:"severity"` // P0, P1, P2
+	Verdict    string            `json:"verdict"`  // CONFIRMED_HOSTILE, SUSPICIOUS_VERIFY, INFO
+	Confidence int               `json:"confidence"`
 	ActionHint string            `json:"action_hint,omitempty"`
 	Title      string            `json:"title"`
 	Details    string            `json:"details"`
-	DedupKey   string            `json:"dedup_key,omitempty"`
+	DedupKey   string            `json:"-"`
 	Meta       map[string]string `json:"meta,omitempty"`
+}
+
+// MaskSecret returns a non-reversible fingerprint for secrets/keys so alerts stay correlatable without leaking values.
+func MaskSecret(val string) string {
+	if val == "" {
+		return "<empty>"
+	}
+	sum := sha256.Sum256([]byte(val))
+	return "sha256:" + hex.EncodeToString(sum[:6])
+}
+
+type seenEntry struct {
+	at      time.Time
+	minRank int // lowest sevRank emitted (0=P0, 1=P1, 2=P2)
 }
 
 // Sink is a pluggable alert destination (Slack, Email, SMS, GCP, AWS, etc.).
@@ -36,14 +54,15 @@ type Dispatcher struct {
 	cfg      config.AlertConfig
 	hostname string
 	mu       sync.Mutex
-	seen     map[string]time.Time
+	seen     map[string]seenEntry
 	file     *os.File
 	sinks    map[string]Sink
 	queue    chan Event
 	wg       sync.WaitGroup
-	closed   atomic.Bool
+	closed   bool
 	total    atomic.Int64
 	dropped  atomic.Int64
+	failed   atomic.Int64
 	Total    int
 }
 
@@ -55,7 +74,7 @@ func NewDispatcher(cfg config.AlertConfig, hostname string) (*Dispatcher, error)
 	d := &Dispatcher{
 		cfg:      cfg,
 		hostname: hostname,
-		seen:     make(map[string]time.Time),
+		seen:     make(map[string]seenEntry),
 		sinks:    make(map[string]Sink),
 		queue:    make(chan Event, qSize),
 	}
@@ -112,14 +131,28 @@ func (d *Dispatcher) DroppedCount() int64 {
 	return d.dropped.Load()
 }
 
+func (d *Dispatcher) FailedCount() int64 {
+	return d.failed.Load()
+}
+
 func (d *Dispatcher) Close() {
-	if d.closed.CompareAndSwap(false, true) {
-		close(d.queue)
-		d.wg.Wait()
-		if d.file != nil {
-			_ = d.file.Close()
-		}
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return
 	}
+	d.closed = true
+	close(d.queue)
+	d.mu.Unlock()
+
+	d.wg.Wait()
+
+	d.mu.Lock()
+	if d.file != nil {
+		_ = d.file.Close()
+		d.file = nil
+	}
+	d.mu.Unlock()
 }
 
 func sevRank(s string) int {
@@ -134,10 +167,8 @@ func sevRank(s string) int {
 }
 
 func (d *Dispatcher) Emit(ev Event) {
-	if d.closed.Load() {
-		return
-	}
-	if sevRank(ev.Severity) > sevRank(d.cfg.MinSeverity) {
+	rank := sevRank(ev.Severity)
+	if rank > sevRank(d.cfg.MinSeverity) {
 		return
 	}
 	now := time.Now().UTC()
@@ -153,19 +184,33 @@ func (d *Dispatcher) Emit(ev Event) {
 	cooldown := time.Duration(d.cfg.CooldownSeconds) * time.Second
 
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return
+	}
 	if cooldown > 0 {
-		if last, ok := d.seen[key]; ok && now.Sub(last) < cooldown {
+		if prev, ok := d.seen[key]; ok && now.Sub(prev.at) < cooldown && rank >= prev.minRank {
 			d.mu.Unlock()
 			return
 		}
-		d.seen[key] = now
-		if len(d.seen) > 10000 {
-			for k, t := range d.seen {
-				if now.Sub(t) > cooldown*2 {
+		if len(d.seen) >= maxSeenEntries {
+			for k, e := range d.seen {
+				if now.Sub(e.at) > cooldown {
 					delete(d.seen, k)
 				}
 			}
+			if len(d.seen) >= maxSeenEntries {
+				evict := maxSeenEntries / 10
+				for k := range d.seen {
+					delete(d.seen, k)
+					evict--
+					if evict <= 0 {
+						break
+					}
+				}
+			}
 		}
+		d.seen[key] = seenEntry{at: now, minRank: rank}
 	}
 	d.Total++
 	d.total.Add(1)
@@ -174,18 +219,18 @@ func (d *Dispatcher) Emit(ev Event) {
 		fmt.Println(string(b))
 	}
 	if d.file != nil {
-		_, _ = d.file.Write(append(b, '\n'))
+		if _, err := d.file.Write(append(b, '\n')); err != nil {
+			d.failed.Add(1)
+		}
 	}
-	hasRemote := len(d.sinks) > 0
-	d.mu.Unlock()
-
-	if hasRemote {
+	if len(d.sinks) > 0 {
 		select {
 		case d.queue <- ev:
 		default:
 			d.dropped.Add(1)
 		}
 	}
+	d.mu.Unlock()
 }
 
 func (d *Dispatcher) worker() {
@@ -223,15 +268,19 @@ func (d *Dispatcher) resolveSinks(sev string) []Sink {
 
 func (d *Dispatcher) deliverWithRetry(s Sink, ev Event) {
 	backoffs := []time.Duration{0, 500 * time.Millisecond, 1500 * time.Millisecond}
+	var lastErr error
 	for _, wait := range backoffs {
 		if wait > 0 {
 			time.Sleep(wait)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		err := s.Send(ctx, ev)
+		lastErr = s.Send(ctx, ev)
 		cancel()
-		if err == nil {
+		if lastErr == nil {
 			return
 		}
+	}
+	if lastErr != nil {
+		d.failed.Add(1)
 	}
 }

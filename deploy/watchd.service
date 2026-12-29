@@ -6,6 +6,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
+RuntimeDirectory=watchd
+RuntimeDirectoryMode=0750
+EnvironmentFile=-/etc/watchd/watchd.env
 ExecStart=/usr/local/bin/watchd run -config /etc/watchd/config.json -rules /etc/watchd/rules.d -silent
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always

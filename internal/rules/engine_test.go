@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -376,5 +377,39 @@ func TestCanaryWebhookSMTPSSHAndCloudMetadata(t *testing.T) {
 	}
 	if seen["CANARY-01"].Confidence != 100 || seen["CANARY-01"].Verdict != "CONFIRMED_HOSTILE" {
 		t.Fatalf("expected CANARY-01 CONFIRMED_HOSTILE 100%%, got %+v", seen["CANARY-01"])
+	}
+	// P0-01: raw canary secret must never leak into alert Details
+	if strings.Contains(seen["CANARY-01"].Details, "canary_honeypot_do_not_use") {
+		t.Fatalf("canary key secret leaked into alert details: %s", seen["CANARY-01"].Details)
+	}
+}
+
+func TestJSONObjectHeadersBundleMergeAndMissingRulesDir(t *testing.T) {
+	eng, disp := newTestEngine(t)
+
+	// P1-04: JSON object headers (not string-encoded) must be parsed cleanly
+	objLine := `2026-12-29T10:00:00Z	api	{"event":"api_request","client_ip":"198.51.100.42","user_agent":"curl/8.0","path":"/v1/messages","method":"GET","headers":{"X-Forwarded-For":"198.51.100.42, 198.51.100.99, 203.0.113.10"},"body":{"note":"ok"}}`
+	eng.ProcessHTTPJSONLine(objLine)
+	if disp.TotalCount() < 2 {
+		t.Fatalf("expected SPOOF-01 and IOC-01 for JSON object headers, got %d", disp.TotalCount())
+	}
+
+	// P1-02: Local + remote bundles merge instead of overwriting each other
+	dir := t.TempDir()
+	localJSON := `{"version":"local-1","regex_rules":[{"id":"LOCAL-01","severity":"P1","title":"Local","log_type":"any","pattern":"LOCAL_MARK"}]}`
+	_ = os.WriteFile(filepath.Join(dir, "local.json"), []byte(localJSON), 0644)
+	if err := eng.ReloadRulesDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	remote := EmptyBundle()
+	remote.AttackerIPs["203.0.113.200"] = true
+	eng.UpdateRemoteBundle(remote)
+	if eng.LoadedCustomRules() != 1 || !eng.isAttackerIP("203.0.113.200") {
+		t.Fatalf("expected merged local rule + remote attacker IP")
+	}
+
+	// P1-03: Missing explicitly configured rules_dir must return an error
+	if _, err := LoadAndCompileDir(filepath.Join(t.TempDir(), "does-not-exist")); err == nil {
+		t.Fatalf("expected error for nonexistent rules_dir")
 	}
 }

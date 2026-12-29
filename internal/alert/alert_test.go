@@ -57,6 +57,42 @@ func TestDispatcherSeverityCooldownAndJSONL(t *testing.T) {
 	if ev.Host != "node-a" || ev.Verdict != "CONFIRMED_HOSTILE" || ev.Confidence != 98 || ev.ActionHint == "" {
 		t.Fatalf("unexpected enriched event: %+v", ev)
 	}
+	if strings.Contains(string(raw), `"dedup_key"`) {
+		t.Fatalf("dedup_key must not be serialized into JSONL output: %s", string(raw))
+	}
+}
+
+func TestSeverityEscalationBypassesCooldownAndConcurrentCloseSafe(t *testing.T) {
+	cfg := config.AlertConfig{
+		CooldownSeconds: 300,
+		MinSeverity:     "P2",
+		Silent:          true,
+		QueueSize:       32,
+	}
+	disp, err := NewDispatcher(cfg, "node-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Emit P1 then immediately escalate to P0 on same RuleID+DedupKey -> must admit P0
+	disp.Emit(Event{RuleID: "SPRAY-01", Severity: "P1", Title: "Spray P1", DedupKey: "198.51.100.5"})
+	disp.Emit(Event{RuleID: "SPRAY-01", Severity: "P0", Title: "Spray P0", DedupKey: "198.51.100.5"})
+	// Another P1 during P0 cooldown must stay suppressed
+	disp.Emit(Event{RuleID: "SPRAY-01", Severity: "P1", Title: "Spray P1 again", DedupKey: "198.51.100.5"})
+	if disp.TotalCount() != 2 {
+		t.Fatalf("expected 2 alerts (P1 + P0 escalation), got %d", disp.TotalCount())
+	}
+
+	// Concurrent Emit + Close must never panic
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			disp.Emit(Event{RuleID: "RACE-01", Severity: "P0", Title: "race", DedupKey: "k"})
+		}
+	}()
+	disp.Close()
+	<-done
 }
 
 func TestHTTPSinksDeliveryAndRetry(t *testing.T) {

@@ -23,7 +23,7 @@ type IntegrityState struct {
 	pluginHash  map[string]string
 	webCronHash map[string]string
 	sshHash     map[string]string
-	passwdLines map[string]bool
+	passwdUsers map[string]string // user -> full passwd line
 }
 
 func newIntegrityState() *IntegrityState {
@@ -31,7 +31,7 @@ func newIntegrityState() *IntegrityState {
 		pluginHash:  make(map[string]string),
 		webCronHash: make(map[string]string),
 		sshHash:     make(map[string]string),
-		passwdLines: make(map[string]bool),
+		passwdUsers: make(map[string]string),
 	}
 }
 
@@ -61,6 +61,7 @@ func (m *Monitor) ScanMySQLPlugins(dirs []string) {
 		m.integ = newIntegrityState()
 	}
 	first := len(m.integ.pluginHash) == 0 && !m.integ.initialized
+	next := make(map[string]string, len(m.integ.pluginHash))
 
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
@@ -72,10 +73,11 @@ func (m *Monitor) ScanMySQLPlugins(dirs []string) {
 				continue
 			}
 			full := filepath.Join(dir, e.Name())
-			h, err := hashFileSHA256(full)
+			h, err := hashRegularFileSHA256(full)
 			if err != nil {
 				continue
 			}
+			next[full] = h
 			if reRogueUDF.MatchString(e.Name()) {
 				m.disp.Emit(alert.Event{
 					RuleID:   "HOST-04",
@@ -84,7 +86,6 @@ func (m *Monitor) ScanMySQLPlugins(dirs []string) {
 					Details:  fmt.Sprintf("path=%s sha256=%s", full, h),
 					DedupKey: full,
 				})
-				m.integ.pluginHash[full] = h
 				continue
 			}
 			prev, seen := m.integ.pluginHash[full]
@@ -101,9 +102,9 @@ func (m *Monitor) ScanMySQLPlugins(dirs []string) {
 					DedupKey: full + "|" + h,
 				})
 			}
-			m.integ.pluginHash[full] = h
 		}
 	}
+	m.integ.pluginHash = next
 }
 
 // ScanWebAndCron implements HOST-05: watches web roots and cron directories for new, modified, or rogue files.
@@ -114,12 +115,14 @@ func (m *Monitor) ScanWebAndCron(webDirs, cronDirs []string) {
 		m.integ = newIntegrityState()
 	}
 	first := len(m.integ.webCronHash) == 0 && !m.integ.initialized
+	next := make(map[string]string, len(m.integ.webCronHash))
 
 	checkFile := func(full, kindLabel string) {
-		h, err := hashFileSHA256(full)
+		h, err := hashRegularFileSHA256(full)
 		if err != nil {
 			return
 		}
+		next[full] = h
 		if m.matchesRogueFile(filepath.Base(full)) {
 			m.disp.Emit(alert.Event{
 				RuleID:   "HOST-05",
@@ -128,7 +131,6 @@ func (m *Monitor) ScanWebAndCron(webDirs, cronDirs []string) {
 				Details:  fmt.Sprintf("type=%s path=%s sha256=%s", kindLabel, full, h),
 				DedupKey: full,
 			})
-			m.integ.webCronHash[full] = h
 			return
 		}
 		prev, seen := m.integ.webCronHash[full]
@@ -145,7 +147,6 @@ func (m *Monitor) ScanWebAndCron(webDirs, cronDirs []string) {
 				DedupKey: full + "|" + h,
 			})
 		}
-		m.integ.webCronHash[full] = h
 	}
 
 	for _, dir := range webDirs {
@@ -170,6 +171,7 @@ func (m *Monitor) ScanWebAndCron(webDirs, cronDirs []string) {
 			}
 		}
 	}
+	m.integ.webCronHash = next
 }
 
 // ScanSSHAndPasswd implements HOST-06: watches authorized_keys and /etc/passwd for rogue or modified keys/users.
@@ -179,7 +181,8 @@ func (m *Monitor) ScanSSHAndPasswd(sshGlobs []string, passwdPath string) {
 	if m.integ == nil {
 		m.integ = newIntegrityState()
 	}
-	first := len(m.integ.sshHash) == 0 && len(m.integ.passwdLines) == 0 && !m.integ.initialized
+	first := len(m.integ.sshHash) == 0 && len(m.integ.passwdUsers) == 0 && !m.integ.initialized
+	nextSSH := make(map[string]string, len(m.integ.sshHash))
 
 	for _, pat := range sshGlobs {
 		matches, err := filepath.Glob(pat)
@@ -187,12 +190,13 @@ func (m *Monitor) ScanSSHAndPasswd(sshGlobs []string, passwdPath string) {
 			continue
 		}
 		for _, full := range matches {
-			data, err := os.ReadFile(full)
+			data, err := readRegularFileLimited(full, 2*1024*1024)
 			if err != nil {
 				continue
 			}
 			sum := sha256.Sum256(data)
 			h := hex.EncodeToString(sum[:])
+			nextSSH[full] = h
 
 			if m.matchesRogueSSH(data) {
 				m.disp.Emit(alert.Event{
@@ -213,18 +217,20 @@ func (m *Monitor) ScanSSHAndPasswd(sshGlobs []string, passwdPath string) {
 					})
 				}
 			}
-			m.integ.sshHash[full] = h
 		}
 	}
+	m.integ.sshHash = nextSSH
 
 	if passwdPath != "" {
-		if data, err := os.ReadFile(passwdPath); err == nil {
+		if data, err := readRegularFileLimited(passwdPath, 4*1024*1024); err == nil {
+			nextUsers := make(map[string]string, len(m.integ.passwdUsers))
 			for _, line := range strings.Split(string(data), "\n") {
 				line = strings.TrimSpace(line)
 				if line == "" || strings.HasPrefix(line, "#") {
 					continue
 				}
 				user := strings.SplitN(line, ":", 2)[0]
+				nextUsers[user] = line
 				if m.matchesRogueSSH([]byte(user)) {
 					m.disp.Emit(alert.Event{
 						RuleID:   "HOST-06",
@@ -233,17 +239,19 @@ func (m *Monitor) ScanSSHAndPasswd(sshGlobs []string, passwdPath string) {
 						Details:  fmt.Sprintf("user=%s path=%s", user, passwdPath),
 						DedupKey: "user|" + user,
 					})
-				} else if !first && !m.integ.passwdLines[line] {
-					m.disp.Emit(alert.Event{
-						RuleID:   "HOST-06",
-						Severity: "P0",
-						Title:    "New or Modified User Entry in /etc/passwd",
-						Details:  fmt.Sprintf("user=%s path=%s", user, passwdPath),
-						DedupKey: "passwd|" + user,
-					})
+				} else if !first {
+					if prev, ok := m.integ.passwdUsers[user]; !ok || prev != line {
+						m.disp.Emit(alert.Event{
+							RuleID:   "HOST-06",
+							Severity: "P0",
+							Title:    "New or Modified User Entry in /etc/passwd",
+							Details:  fmt.Sprintf("user=%s path=%s", user, passwdPath),
+							DedupKey: "passwd|" + user,
+						})
+					}
 				}
-				m.integ.passwdLines[line] = true
 			}
+			m.integ.passwdUsers = nextUsers
 		}
 	}
 }
@@ -284,6 +292,8 @@ func (m *Monitor) ScanProcMemScraping(procRoot string, protectedProcs []string) 
 			continue
 		}
 		pid := e.Name()
+		commB, _ := os.ReadFile(filepath.Join(procRoot, pid, "comm"))
+		comm := strings.TrimSpace(string(commB))
 		cmdB, _ := os.ReadFile(filepath.Join(procRoot, pid, "cmdline"))
 		cmdline := strings.TrimSpace(strings.ReplaceAll(string(cmdB), "\x00", " "))
 
@@ -293,7 +303,7 @@ func (m *Monitor) ScanProcMemScraping(procRoot string, protectedProcs []string) 
 					RuleID:   "HOST-07",
 					Severity: "P0",
 					Title:    "Process Executing Directly from /tmp or /dev/shm",
-					Details:  fmt.Sprintf("pid=%s exe=%s cmd=%s", pid, exe, cmdline),
+					Details:  fmt.Sprintf("pid=%s comm=%s exe=%s", pid, comm, exe),
 					DedupKey: "tmpexec|" + exe,
 				})
 			}
@@ -303,7 +313,7 @@ func (m *Monitor) ScanProcMemScraping(procRoot string, protectedProcs []string) 
 				RuleID:   "HOST-07",
 				Severity: "P0",
 				Title:    "Suspected Memory-Scraping Process Running",
-				Details:  fmt.Sprintf("pid=%s cmd=%s", pid, cmdline),
+				Details:  fmt.Sprintf("pid=%s comm=%s accessed /proc/*/mem in arguments", pid, comm),
 				DedupKey: "memcmd|" + pid,
 			})
 		}
@@ -327,7 +337,7 @@ func (m *Monitor) ScanProcMemScraping(procRoot string, protectedProcs []string) 
 						RuleID:   "HOST-07",
 						Severity: "P0",
 						Title:    "Process Memory Scraping (/proc/<pid>/mem) Detected",
-						Details:  fmt.Sprintf("scraper_pid=%s cmd=%q opened %s (target=%s)", pid, cmdline, target, pComm),
+						Details:  fmt.Sprintf("scraper_pid=%s comm=%s opened %s (target=%s)", pid, comm, target, pComm),
 						DedupKey: pid + "|" + pPid,
 					})
 				}
@@ -350,7 +360,7 @@ func (m *Monitor) ScanCloudMetadataTheft(procRoot string) {
 		"gce-workload-ce": true,
 		"amazon-ssm-agen": true,
 		"cloud-init":      true,
-		"watchd":     true,
+		"watchd":          true,
 	}
 	for _, e := range entries {
 		if !e.IsDir() || !isDigits(e.Name()) {
@@ -373,7 +383,7 @@ func (m *Monitor) ScanCloudMetadataTheft(procRoot string) {
 				RuleID:   "HOST-08",
 				Severity: "P0",
 				Title:    "Cloud Metadata Token Theft Attempt (169.254.169.254)",
-				Details:  fmt.Sprintf("pid=%s comm=%s cmd=%s", pid, comm, cmdline),
+				Details:  fmt.Sprintf("pid=%s comm=%s queried cloud metadata endpoint", pid, comm),
 				DedupKey: "meta|" + comm + "|" + pid,
 			})
 		}
@@ -389,17 +399,40 @@ func (m *Monitor) markIntegrityInitialized() {
 	m.integ.initialized = true
 }
 
-func hashFileSHA256(path string) (string, error) {
+func hashRegularFileSHA256(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("skip non-regular file %s", path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, 32*1024*1024)); err != nil {
+	if _, err := io.Copy(h, f); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func readRegularFileLimited(path string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("skip non-regular file %s", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 func isDigits(s string) bool {
