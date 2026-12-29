@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/NakliTechie/watchd/internal/alert"
+	"github.com/atrium-solutions/watchd/internal/alert"
 )
 
 var (

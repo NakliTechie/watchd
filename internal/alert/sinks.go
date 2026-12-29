@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/NakliTechie/watchd/internal/config"
+	"github.com/atrium-solutions/watchd/internal/config"
 )
 
 func httpClient() *http.Client {

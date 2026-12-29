@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NakliTechie/watchd/internal/config"
+	"github.com/atrium-solutions/watchd/internal/config"
 )
 
 // WardSignal is the structured signal schema emitted to a JSONL drop-file or local HTTP webhook.

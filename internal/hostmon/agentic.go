@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/NakliTechie/watchd/internal/alert"
+	"github.com/atrium-solutions/watchd/internal/alert"
 )
 
 // ShroudCloud empirical Linux / cross-platform agentic-framework detection patterns (HOST-09..17).

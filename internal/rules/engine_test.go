@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NakliTechie/watchd/internal/alert"
-	"github.com/NakliTechie/watchd/internal/config"
-	"github.com/NakliTechie/watchd/internal/dbmon"
-	"github.com/NakliTechie/watchd/internal/hostmon"
+	"github.com/atrium-solutions/watchd/internal/alert"
+	"github.com/atrium-solutions/watchd/internal/config"
+	"github.com/atrium-solutions/watchd/internal/dbmon"
+	"github.com/atrium-solutions/watchd/internal/hostmon"
 )
 
 type mockSink struct {

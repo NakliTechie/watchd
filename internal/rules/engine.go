@@ -15,8 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/NakliTechie/watchd/internal/alert"
-	"github.com/NakliTechie/watchd/internal/config"
+	"github.com/atrium-solutions/watchd/internal/alert"
+	"github.com/atrium-solutions/watchd/internal/config"
 )
 
 var (
