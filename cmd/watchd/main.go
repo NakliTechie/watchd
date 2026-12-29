@@ -443,9 +443,9 @@ func cmdStatus(args []string) {
 
 func cmdHunt(args []string) {
 	fs := flag.NewFlagSet("hunt", flag.ExitOnError)
-	indPath := fs.String("indicators", "", "Path to outpace-compatible indicators.json or indicators.csv")
+	indPath := fs.String("indicators", "", "Path to IOC indicators.json or indicators.csv")
 	asJSON := fs.Bool("json", false, "Emit machine-readable JSON report")
-	wardSignals := fs.String("ward-signals", "", "Optional Ward watchd-signals.jsonl path to emit PRIMARY hits")
+	wardSignals := fs.String("ward-signals", "", "Optional structured signals JSONL path to emit PRIMARY hits")
 	_ = fs.Parse(args)
 
 	if *indPath == "" || fs.NArg() == 0 {

@@ -15,7 +15,7 @@ import (
 	"github.com/NakliTechie/watchd/internal/config"
 )
 
-// WardSignal matches Ward's harness/signals.py WatchdSignal schema verbatim.
+// WardSignal is the structured signal schema emitted to a JSONL drop-file or local HTTP webhook.
 type WardSignal struct {
 	ID             string   `json:"id"`
 	At             string   `json:"at"`

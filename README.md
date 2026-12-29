@@ -54,6 +54,7 @@ Configure routing per severity (`P0`, `P1`, `P2`) across Slack webhooks, SMTP or
 watchd run        -config /etc/watchd/config.json -rules /etc/watchd/rules.d -silent  # 24x7 daemon
 watchd scan       -file /path/to/app.log.gz -type http_json -config configs/config.example.json # offline file scan
 cat audit.csv | watchd scan -stdin -type audit_csv                                              # stdin scan
+watchd hunt       -indicators indicators.json /var/log/                                         # offline IOC hunt across files and archives
 watchd validate   -config /etc/watchd/config.json -rules /etc/watchd/rules.d          # validate config and rules
 watchd test-alert -config /etc/watchd/config.json -severity P1                             # send synthetic test alert
 watchd reload     -config /etc/watchd/config.json                                          # send SIGHUP reload

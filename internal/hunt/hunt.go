@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// Indicator represents one IOC entry from an outpace-compatible JSON or CSV feed.
+// Indicator represents one IOC entry from a JSON or CSV feed.
 type Indicator struct {
 	Value string `json:"value"`
 	Tier  string `json:"tier"` // PRIMARY | CONTEXT
@@ -48,7 +48,7 @@ type Report struct {
 	ExitCode     int      `json:"exit_code"`
 }
 
-// LoadIndicators reads outpace-compatible JSON (array or {"indicators": [...]}) or CSV files.
+// LoadIndicators reads IOC JSON (array or {"indicators": [...]}) or CSV files.
 func LoadIndicators(path string) ([]Indicator, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
