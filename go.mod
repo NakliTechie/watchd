@@ -1,3 +1,3 @@
-module github.com/NakliTechie/sec-watcher
+module github.com/NakliTechie/watchd
 
 go 1.23

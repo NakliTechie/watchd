@@ -1,6 +1,6 @@
 # Architecture
 
-`sec-watcher` is a single static Go binary built exclusively on the Go standard library. It combines compiled streaming sensors with hot-reloadable JSON rule and IOC bundles.
+`watchd` is a single static Go binary built exclusively on the Go standard library. It combines compiled streaming sensors with hot-reloadable JSON rule and IOC bundles.
 
 ## Hybrid Detection Model
 
@@ -33,4 +33,4 @@ Remote sinks are fed from a bounded channel (`queue_size`, default `256`) with 3
 ## Resource Bounds
 
 - **Memory:** All sliding-window maps enforce `max_window_map_entries` (default `10000`) plus a 60-second background TTL sweeper. The unit test suite includes a 50,000-IP stress test verifying `< 50 MB` heap allocation.
-- **CPU & I/O:** Fast substring pre-filters run before JSON unmarshaling or regex evaluation. The shipped `deploy/sec-watcher.service` constrains the daemon to `MemoryMax=128M`, `CPUQuota=15%`, `Nice=15`, and `IOSchedulingClass=idle`.
+- **CPU & I/O:** Fast substring pre-filters run before JSON unmarshaling or regex evaluation. The shipped `deploy/watchd.service` constrains the daemon to `MemoryMax=128M`, `CPUQuota=15%`, `Nice=15`, and `IOSchedulingClass=idle`.

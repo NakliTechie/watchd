@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/NakliTechie/sec-watcher/internal/config"
+	"github.com/NakliTechie/watchd/internal/config"
 )
 
 func TestDispatcherSeverityCooldownAndJSONL(t *testing.T) {

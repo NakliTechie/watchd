@@ -1,12 +1,12 @@
 [Unit]
-Description=Sec Watcher — 24/7 Linux Security Watcher (Logs, DB Spikes, Host Egress & FIM)
+Description=watchd — 24/7 Linux Security Watcher (Logs, DB Spikes, Host Egress & FIM)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=root
-ExecStart=/usr/local/bin/sec-watcher run -config /etc/sec-watcher/config.json -rules /etc/sec-watcher/rules.d -silent
+ExecStart=/usr/local/bin/watchd run -config /etc/watchd/config.json -rules /etc/watchd/rules.d -silent
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=5

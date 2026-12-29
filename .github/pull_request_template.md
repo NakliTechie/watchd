@@ -10,4 +10,4 @@
 - [ ] `go vet ./...` passes
 - [ ] `go test -v -race ./...` passes (including 50,000-IP `< 50 MB` memory cap test)
 - [ ] Static Linux `amd64` & `arm64` binaries build cleanly (`make build-linux-amd64 build-linux-arm64`)
-- [ ] `./dist/sec-watcher-* validate -config configs/config.example.json -rules configs/rules.d` passes
+- [ ] `./dist/watchd-* validate -config configs/config.example.json -rules configs/rules.d` passes

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NakliTechie/sec-watcher/internal/alert"
-	"github.com/NakliTechie/sec-watcher/internal/config"
+	"github.com/NakliTechie/watchd/internal/alert"
+	"github.com/NakliTechie/watchd/internal/config"
 )
 
 func TestSlowLogRateAndDangerousSQL(t *testing.T) {

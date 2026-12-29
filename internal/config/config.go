@@ -166,8 +166,8 @@ func Default() *Config {
 	hn, _ := os.Hostname()
 	return &Config{
 		HostName:          hn,
-		PIDFile:           "/tmp/sec-watcher.pid",
-		StatusFile:        "/tmp/sec-watcher.status.json",
+		PIDFile:           "/tmp/watchd.pid",
+		StatusFile:        "/tmp/watchd.status.json",
 		BundlePollSeconds: 300,
 		TrustedLBIPs:      nil,
 		CheckLBVia:        false,

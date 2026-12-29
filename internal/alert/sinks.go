@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/NakliTechie/sec-watcher/internal/config"
+	"github.com/NakliTechie/watchd/internal/config"
 )
 
 func httpClient() *http.Client {
@@ -144,7 +144,7 @@ func (s *EmailSink) Send(ctx context.Context, ev Event) error {
 		addr := fmt.Sprintf("%s:%d", s.cfg.SMTPHost, port)
 		from := s.cfg.From
 		if from == "" {
-			from = "sec-watcher@localhost"
+			from = "watchd@localhost"
 		}
 		msg := []byte("From: " + from + "\r\nTo: " + strings.Join(s.cfg.To, ",") + "\r\nSubject: " + subj + "\r\n\r\n" + body)
 		var auth smtp.Auth
@@ -162,10 +162,10 @@ func (s *EmailSink) Send(ctx context.Context, ev Event) error {
 	}
 	from := s.cfg.From
 	if from == "" {
-		from = "sec-watcher@localhost"
+		from = "watchd@localhost"
 	}
 	payload, _ := json.Marshal(map[string]any{
-		"from":             map[string]string{"email": from, "name": "Sec Watcher"},
+		"from":             map[string]string{"email": from, "name": "watchd"},
 		"subject":          subj,
 		"content":          []map[string]string{{"type": "text", "value": body}},
 		"personalizations": []map[string]any{{"to": toObjs}},

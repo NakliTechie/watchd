@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NakliTechie/sec-watcher/internal/alert"
-	"github.com/NakliTechie/sec-watcher/internal/config"
+	"github.com/NakliTechie/watchd/internal/alert"
+	"github.com/NakliTechie/watchd/internal/config"
 )
 
 func TestBaselineDiffIntegrityChecks(t *testing.T) {
@@ -100,12 +100,12 @@ func TestCloudMetadataAllowlist(t *testing.T) {
 	procRoot := t.TempDir()
 	// Allowlisted system process should not alert
 	_ = os.MkdirAll(filepath.Join(procRoot, "100"), 0755)
-	_ = os.WriteFile(filepath.Join(procRoot, "100", "comm"), []byte("sec-watcher\n"), 0644)
-	_ = os.WriteFile(filepath.Join(procRoot, "100", "cmdline"), []byte("sec-watcher\x00http://metadata.google.internal/token\x00"), 0644)
+	_ = os.WriteFile(filepath.Join(procRoot, "100", "comm"), []byte("watchd\n"), 0644)
+	_ = os.WriteFile(filepath.Join(procRoot, "100", "cmdline"), []byte("watchd\x00http://metadata.google.internal/token\x00"), 0644)
 
 	hm := New(cfg.HostMonitor, nil, disp)
 	hm.ScanCloudMetadataTheft(procRoot)
 	if disp.TotalCount() != 0 {
-		t.Fatalf("expected 0 alerts for allowlisted sec-watcher process, got %d", disp.TotalCount())
+		t.Fatalf("expected 0 alerts for allowlisted watchd process, got %d", disp.TotalCount())
 	}
 }

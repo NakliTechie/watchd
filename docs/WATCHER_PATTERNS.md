@@ -1,6 +1,6 @@
 # Detection Patterns Reference
 
-All built-in detection rules in `sec-watcher`. Every alert emits `Verdict` (`CONFIRMED_HOSTILE`, `SUSPICIOUS_VERIFY`, or `INFO`), `Confidence` (`0–100`), and a 1-line `ActionHint`.
+All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRMED_HOSTILE`, `SUSPICIOUS_VERIFY`, or `INFO`), `Confidence` (`0–100`), and a 1-line `ActionHint`.
 
 ## Log Input Types
 

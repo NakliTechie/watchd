@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NakliTechie/sec-watcher/internal/alert"
-	"github.com/NakliTechie/sec-watcher/internal/config"
-	"github.com/NakliTechie/sec-watcher/internal/dbmon"
-	"github.com/NakliTechie/sec-watcher/internal/hostmon"
+	"github.com/NakliTechie/watchd/internal/alert"
+	"github.com/NakliTechie/watchd/internal/config"
+	"github.com/NakliTechie/watchd/internal/dbmon"
+	"github.com/NakliTechie/watchd/internal/hostmon"
 )
 
 type mockSink struct {

@@ -26,4 +26,4 @@ jobs:
         run: make build-linux-amd64 build-linux-arm64
 
       - name: Validate Example Config & Rule Bundles
-        run: ./dist/sec-watcher-linux-amd64 validate -config configs/config.example.json -rules configs/rules.d
+        run: ./dist/watchd-linux-amd64 validate -config configs/config.example.json -rules configs/rules.d

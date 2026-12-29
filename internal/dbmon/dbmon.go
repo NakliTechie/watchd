@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NakliTechie/sec-watcher/internal/alert"
-	"github.com/NakliTechie/sec-watcher/internal/config"
-	"github.com/NakliTechie/sec-watcher/internal/tailer"
+	"github.com/NakliTechie/watchd/internal/alert"
+	"github.com/NakliTechie/watchd/internal/config"
+	"github.com/NakliTechie/watchd/internal/tailer"
 )
 
 var (

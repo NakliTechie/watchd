@@ -1,4 +1,4 @@
-APP := sec-watcher
+APP := watchd
 VERSION := 1.0.0
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
@@ -14,15 +14,15 @@ test:
 
 build-linux-amd64:
 	mkdir -p dist
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/$(APP)-linux-amd64 ./cmd/sec-watcher
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/$(APP)-linux-amd64 ./cmd/watchd
 
 build-linux-arm64:
 	mkdir -p dist
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o dist/$(APP)-linux-arm64 ./cmd/sec-watcher
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o dist/$(APP)-linux-arm64 ./cmd/watchd
 
 build-darwin:
 	mkdir -p dist
-	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o dist/$(APP)-darwin ./cmd/sec-watcher
+	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o dist/$(APP)-darwin ./cmd/watchd
 
 clean:
 	rm -rf dist bin

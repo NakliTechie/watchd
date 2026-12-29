@@ -1,4 +1,4 @@
-/var/log/sec-watcher-alerts.jsonl {
+/var/log/watchd-alerts.jsonl {
     daily
     rotate 30
     compress

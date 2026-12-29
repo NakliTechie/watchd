@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/NakliTechie/sec-watcher/internal/alert"
+	"github.com/NakliTechie/watchd/internal/alert"
 )
 
 var (
@@ -350,7 +350,7 @@ func (m *Monitor) ScanCloudMetadataTheft(procRoot string) {
 		"gce-workload-ce": true,
 		"amazon-ssm-agen": true,
 		"cloud-init":      true,
-		"sec-watcher":     true,
+		"watchd":     true,
 	}
 	for _, e := range entries {
 		if !e.IsDir() || !isDigits(e.Name()) {

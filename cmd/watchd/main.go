@@ -16,12 +16,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/NakliTechie/sec-watcher/internal/alert"
-	"github.com/NakliTechie/sec-watcher/internal/config"
-	"github.com/NakliTechie/sec-watcher/internal/dbmon"
-	"github.com/NakliTechie/sec-watcher/internal/hostmon"
-	"github.com/NakliTechie/sec-watcher/internal/rules"
-	"github.com/NakliTechie/sec-watcher/internal/tailer"
+	"github.com/NakliTechie/watchd/internal/alert"
+	"github.com/NakliTechie/watchd/internal/config"
+	"github.com/NakliTechie/watchd/internal/dbmon"
+	"github.com/NakliTechie/watchd/internal/hostmon"
+	"github.com/NakliTechie/watchd/internal/rules"
+	"github.com/NakliTechie/watchd/internal/tailer"
 )
 
 var version = "1.0.0"
@@ -63,7 +63,7 @@ func main() {
 	case "status":
 		cmdStatus(os.Args[2:])
 	case "version", "-version", "--version":
-		fmt.Printf("sec-watcher v%s\n", version)
+		fmt.Printf("watchd v%s\n", version)
 	case "-h", "--help", "help":
 		printUsage()
 	default:
@@ -74,16 +74,16 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Printf(`sec-watcher v%s — 24x7 silent Linux security watcher
+	fmt.Printf(`watchd v%s — 24x7 silent Linux security watcher
 
 Usage:
-  sec-watcher run        -config <path> [-rules <dir>] [-silent]
-  sec-watcher scan       -file <path> [-stdin] -type <http_json|audit_delim|audit_csv|mysql_slow|smtp|ssh_auth> [-config <path>] [-rules <dir>]
-  sec-watcher validate   -config <path> [-rules <dir>]
-  sec-watcher test-alert -config <path> [-severity <P0|P1|P2>]
-  sec-watcher reload     [-config <path>] [-pidfile <path>]
-  sec-watcher status     [-config <path>] [-statusfile <path>]
-  sec-watcher version
+  watchd run        -config <path> [-rules <dir>] [-silent]
+  watchd scan       -file <path> [-stdin] -type <http_json|audit_delim|audit_csv|mysql_slow|smtp|ssh_auth> [-config <path>] [-rules <dir>]
+  watchd validate   -config <path> [-rules <dir>]
+  watchd test-alert -config <path> [-severity <P0|P1|P2>]
+  watchd reload     [-config <path>] [-pidfile <path>]
+  watchd status     [-config <path>] [-statusfile <path>]
+  watchd version
 `, version)
 }
 
@@ -142,7 +142,7 @@ func cmdRun(args []string) {
 	}()
 
 	if !cfg.Alert.Silent {
-		log.Printf("sec-watcher v%s starting on host=%s (inputs=%d, rules_dir=%q, db_mon=%v, host_mon=%v, sinks=%v)",
+		log.Printf("watchd v%s starting on host=%s (inputs=%d, rules_dir=%q, db_mon=%v, host_mon=%v, sinks=%v)",
 			version, cfg.HostName, len(cfg.LogInputs), cfg.RulesDir, cfg.DBMonitor.Enabled, cfg.HostMonitor.Enabled, disp.SinkNames())
 	}
 
@@ -314,7 +314,7 @@ func cmdTestAlert(args []string) {
 	disp.Emit(alert.Event{
 		RuleID:   "TEST-ALERT",
 		Severity: *sev,
-		Title:    "Synthetic Test Alert from sec-watcher CLI",
+		Title:    "Synthetic Test Alert from watchd CLI",
 		Details:  fmt.Sprintf("Testing configured alert sinks %v on host %s (v%s)", disp.SinkNames(), cfg.HostName, version),
 		DedupKey: "cli-test",
 	})
@@ -344,7 +344,7 @@ func cmdReload(args []string) {
 	if err := syscall.Kill(pid, syscall.SIGHUP); err != nil {
 		log.Fatalf("failed to send SIGHUP to pid %d: %v", pid, err)
 	}
-	fmt.Printf("Sent SIGHUP reload signal to sec-watcher (pid %d)\n", pid)
+	fmt.Printf("Sent SIGHUP reload signal to watchd (pid %d)\n", pid)
 }
 
 func cmdStatus(args []string) {

@@ -1,8 +1,8 @@
 {
   "hostname": "",
-  "pid_file": "/var/run/sec-watcher.pid",
-  "status_file": "/var/run/sec-watcher.status.json",
-  "rules_dir": "/etc/sec-watcher/rules.d",
+  "pid_file": "/var/run/watchd.pid",
+  "status_file": "/var/run/watchd.status.json",
+  "rules_dir": "/etc/watchd/rules.d",
   "bundle_url": "",
   "bundle_sha256": "",
   "bundle_poll_seconds": 300,
@@ -15,7 +15,7 @@
     { "path": "/var/log/auth.log", "type": "ssh_auth" }
   ],
   "alert": {
-    "alert_log_file": "/var/log/sec-watcher-alerts.jsonl",
+    "alert_log_file": "/var/log/watchd-alerts.jsonl",
     "cooldown_seconds": 300,
     "min_severity": "P1",
     "silent": true,
@@ -35,7 +35,7 @@
         "smtp_port": 587,
         "smtp_user": "",
         "smtp_pass_env": "WATCHER_SMTP_PASS",
-        "from": "sec-watcher@example.com",
+        "from": "watchd@example.com",
         "to": []
       },
       "sms": {
