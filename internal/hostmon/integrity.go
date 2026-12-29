@@ -452,3 +452,29 @@ func isDigits(s string) bool {
 	}
 	return true
 }
+
+// walkProcs iterates numeric PID directories under procRoot, skipping watchd itself,
+// and invokes fn with the PID, trimmed comm, and NUL-normalized cmdline.
+func walkProcs(procRoot string, fn func(pid, comm, cmdline string)) {
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !isDigits(e.Name()) {
+			continue
+		}
+		pid := e.Name()
+		commB, err := os.ReadFile(filepath.Join(procRoot, pid, "comm"))
+		if err != nil {
+			continue
+		}
+		comm := strings.TrimSpace(string(commB))
+		if comm == "watchd" {
+			continue
+		}
+		cmdB, _ := os.ReadFile(filepath.Join(procRoot, pid, "cmdline"))
+		cmdline := strings.TrimSpace(strings.ReplaceAll(string(cmdB), "\x00", " "))
+		fn(pid, comm, cmdline)
+	}
+}

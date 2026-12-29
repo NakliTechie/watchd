@@ -57,30 +57,11 @@ var (
 // ScanCloudExfilProcs walks procRoot (/proc) and applies HOST-19 (data move), HOST-20 (CLI install/drop),
 // and HOST-21 (foreign cloud keys in process environ).
 func (m *Monitor) ScanCloudExfilProcs(procRoot string) {
-	entries, err := os.ReadDir(procRoot)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if !e.IsDir() || !isDigits(e.Name()) {
-			continue
-		}
-		pid := e.Name()
-		commB, err := os.ReadFile(filepath.Join(procRoot, pid, "comm"))
-		if err != nil {
-			continue
-		}
-		comm := strings.TrimSpace(string(commB))
-		if comm == "watchd" {
-			continue
-		}
-		cmdB, _ := os.ReadFile(filepath.Join(procRoot, pid, "cmdline"))
-		cmdline := strings.TrimSpace(strings.ReplaceAll(string(cmdB), "\x00", " "))
+	walkProcs(procRoot, func(pid, comm, cmdline string) {
 		exe, _ := os.Readlink(filepath.Join(procRoot, pid, "exe"))
 		envB, _ := os.ReadFile(filepath.Join(procRoot, pid, "environ"))
-
 		m.EvaluateCloudExfilProcess(pid, comm, cmdline, exe, string(envB))
-	}
+	})
 }
 
 // EvaluateCloudExfilProcess evaluates a single process against HOST-19, HOST-20, and HOST-21.

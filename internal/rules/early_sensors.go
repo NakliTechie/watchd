@@ -20,7 +20,7 @@ var (
 	reAIConfigProbe = regexp.MustCompile(`(?i)/(?:\.claude/(?:\.credentials\.json|settings(?:\.local)?\.json)|\.config/claude/\.credentials\.json|\.mcp\.json|\.cursor/(?:mcp\.json|rules/)|\.vscode/mcp\.json|\.gemini/settings\.json)`)
 )
 
-// ProcessNginxAccessLine parses generic Nginx/Apache combined access logs (Stage 1-4 early web-tier sensor).
+// ProcessNginxAccessLine parses generic Nginx/Apache combined access logs for early web-tier probes.
 func (e *Engine) ProcessNginxAccessLine(line string) {
 	e.linesScanned.Add(1)
 	m := reNginxCombined.FindStringSubmatch(strings.TrimSpace(line))
@@ -149,7 +149,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 	}
 }
 
-// ProcessSQLErrorLogLine detects Stage 5 database foothold / privilege escalation attempts in SQL error & audit logs.
+// ProcessSQLErrorLogLine detects database foothold and privilege escalation attempts in SQL error and audit logs.
 func (e *Engine) ProcessSQLErrorLogLine(line string) {
 	e.linesScanned.Add(1)
 	if !reSQLFoothold.MatchString(line) {

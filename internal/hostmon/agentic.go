@@ -63,40 +63,18 @@ var (
 	_, cgnatCIDR, _ = net.ParseCIDR("100.64.0.0/10")
 )
 
-// ScanAgenticProcs walks procRoot (/proc) and applies ShroudCloud Linux process-creation rules HOST-09..15.
+// ScanAgenticProcs walks procRoot (/proc) and applies ShroudCloud Linux process-creation rules HOST-09..15, HOST-18.
 func (m *Monitor) ScanAgenticProcs(procRoot string) {
-	entries, err := os.ReadDir(procRoot)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if !e.IsDir() || !isDigits(e.Name()) {
-			continue
-		}
-		pid := e.Name()
-		commB, err := os.ReadFile(filepath.Join(procRoot, pid, "comm"))
-		if err != nil {
-			continue
-		}
-		comm := strings.TrimSpace(string(commB))
-		if comm == "watchd" {
-			continue
-		}
-		cmdB, err := os.ReadFile(filepath.Join(procRoot, pid, "cmdline"))
-		if err != nil || len(cmdB) == 0 {
-			continue
-		}
-		cmdline := strings.TrimSpace(strings.ReplaceAll(string(cmdB), "\x00", " "))
+	walkProcs(procRoot, func(pid, comm, cmdline string) {
 		if cmdline == "" {
-			continue
+			return
 		}
-
 		parentCmd := ""
 		if comm == "crontab" {
 			parentCmd = readParentCmdline(procRoot, pid)
 		}
 		m.EvaluateAgenticProcess(pid, comm, cmdline, parentCmd)
-	}
+	})
 }
 
 // EvaluateAgenticProcess evaluates a single process (comm, cmdline, optional parentCmd) against HOST-09..15.

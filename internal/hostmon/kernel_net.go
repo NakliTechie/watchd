@@ -73,37 +73,20 @@ func (m *Monitor) ScanKernelNetForwarding(procRoot string) {
 	m.mu.Unlock()
 
 	// 2. Live process inspection for sysctl / iptables NAT / nft NAT commands
-	entries, err := os.ReadDir(procRoot)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if !e.IsDir() || !isDigits(e.Name()) {
-			continue
+	walkProcs(procRoot, func(pid, comm, cmdline string) {
+		if cmdline == "" {
+			return
 		}
-		pid := e.Name()
-		commB, err := os.ReadFile(filepath.Join(procRoot, pid, "comm"))
-		if err != nil {
-			continue
-		}
-		comm := strings.ToLower(strings.TrimSpace(string(commB)))
-		if comm == "watchd" {
-			continue
-		}
-		cmdB, err := os.ReadFile(filepath.Join(procRoot, pid, "cmdline"))
-		if err != nil || len(cmdB) == 0 {
-			continue
-		}
-		cmdline := strings.TrimSpace(strings.ReplaceAll(string(cmdB), "\x00", " "))
+		lowComm := strings.ToLower(comm)
 		if reSysctlForwardSpoof.MatchString(cmdline) || reIPTablesNAT.MatchString(cmdline) || reNFTNat.MatchString(cmdline) {
 			m.disp.Emit(alert.Event{
 				RuleID:   "HOST-22",
 				Severity: "P0",
 				Title:    "Runtime IP Forwarding / NAT Spoofing Command Detected",
-				Details:  fmt.Sprintf("pid=%s comm=%s modified kernel forwarding, rp_filter, or NAT rules", pid, comm),
-				DedupKey: "kern-nat-cmd|" + comm + "|" + pid,
-				Meta:     map[string]string{"asset": "proc:" + comm, "pid": pid},
+				Details:  fmt.Sprintf("pid=%s comm=%s modified kernel forwarding, rp_filter, or NAT rules", pid, lowComm),
+				DedupKey: "kern-nat-cmd|" + lowComm + "|" + pid,
+				Meta:     map[string]string{"asset": "proc:" + lowComm, "pid": pid},
 			})
 		}
-	}
+	})
 }
