@@ -98,14 +98,21 @@ func TestCloudMetadataAllowlist(t *testing.T) {
 	defer disp.Close()
 
 	procRoot := t.TempDir()
-	// Allowlisted system process should not alert
+	// Allowlisted system process running from /usr/bin should not alert
 	_ = os.MkdirAll(filepath.Join(procRoot, "100"), 0755)
-	_ = os.WriteFile(filepath.Join(procRoot, "100", "comm"), []byte("watchd\n"), 0644)
-	_ = os.WriteFile(filepath.Join(procRoot, "100", "cmdline"), []byte("watchd\x00http://metadata.google.internal/token\x00"), 0644)
+	_ = os.WriteFile(filepath.Join(procRoot, "100", "comm"), []byte("cloud-init\n"), 0644)
+	_ = os.WriteFile(filepath.Join(procRoot, "100", "cmdline"), []byte("cloud-init\x00http://metadata.google.internal/token\x00"), 0644)
+	_ = os.Symlink("/usr/bin/cloud-init", filepath.Join(procRoot, "100", "exe"))
+
+	// Spoofed cloud-init running from /tmp MUST alert
+	_ = os.MkdirAll(filepath.Join(procRoot, "101"), 0755)
+	_ = os.WriteFile(filepath.Join(procRoot, "101", "comm"), []byte("cloud-init\n"), 0644)
+	_ = os.WriteFile(filepath.Join(procRoot, "101", "cmdline"), []byte("/tmp/cloud-init\x00http://169.254.169.254/latest/meta-data/\x00"), 0644)
+	_ = os.Symlink("/tmp/cloud-init", filepath.Join(procRoot, "101", "exe"))
 
 	hm := New(cfg.HostMonitor, nil, disp)
 	hm.ScanCloudMetadataTheft(procRoot)
-	if disp.TotalCount() != 0 {
-		t.Fatalf("expected 0 alerts for allowlisted watchd process, got %d", disp.TotalCount())
+	if disp.TotalCount() != 1 {
+		t.Fatalf("expected 1 alert (spoofed /tmp/cloud-init only), got %d", disp.TotalCount())
 	}
 }

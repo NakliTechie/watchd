@@ -587,15 +587,23 @@ func cmdGenDecoy(args []string) {
 		log.Fatalf("gen-decoy failed: %v", err)
 	}
 	if *outPath != "" {
-		if err := writeFileAtomic(*outPath, []byte(decoy.EnvContent), 0640); err != nil {
+		f, err := os.OpenFile(*outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
+		if err != nil {
+			log.Fatalf("gen-decoy refused to overwrite or create %s: %v", *outPath, err)
+		}
+		if _, err := f.WriteString(decoy.EnvContent); err != nil {
+			_ = f.Close()
 			log.Fatalf("gen-decoy write failed: %v", err)
 		}
-		fmt.Printf("gen-decoy: wrote %s\n", *outPath)
+		if err := f.Close(); err != nil {
+			log.Fatalf("gen-decoy close failed: %v", err)
+		}
+		fmt.Fprintf(os.Stderr, "gen-decoy: wrote %s\n", *outPath)
 	} else {
 		fmt.Print(decoy.EnvContent)
 	}
-	fmt.Printf("Add these canary_keys to watchd config iocs.canary_keys:\n")
+	fmt.Fprintf(os.Stderr, "Add these canary_keys to watchd config iocs.canary_keys:\n")
 	for _, k := range decoy.CanaryKeys {
-		fmt.Printf("  %q\n", k)
+		fmt.Fprintf(os.Stderr, "  %q\n", k)
 	}
 }

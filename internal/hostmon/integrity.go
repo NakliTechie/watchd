@@ -8,15 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/atrium-solutions/watchd/internal/alert"
 )
 
 var (
-	reRogueUDF      = regexp.MustCompile(`(?i)(udf_sys_exec|sys_exec|sys_eval|lib_mysqludf|raptor_udf)`)
-	reWebShellExt   = regexp.MustCompile(`(?i)\.(php|phtml|jsp|jspx|sh)$`)
-	reArtexKeyTag   = regexp.MustCompile(`(ARTX[0-9]+-[0-9]{10}|artex-tunnel-[0-9]+)`)
+	reRogueUDF    = regexp.MustCompile(`(?i)(udf_sys_exec|sys_exec|sys_eval|lib_mysqludf|raptor_udf)`)
+	reWebShellExt = regexp.MustCompile(`(?i)\.(php|phtml|jsp|jspx|sh)$`)
+	reArtexKeyTag = regexp.MustCompile(`(ARTX[0-9]+-[0-9]{10}|artex-tunnel-[0-9]+)`)
 )
 
 type IntegrityState struct {
@@ -196,6 +197,16 @@ func (m *Monitor) ScanSSHAndPasswd(sshGlobs []string, passwdPath string) {
 			continue
 		}
 		for _, full := range matches {
+			if linfo, lerr := os.Lstat(full); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+				m.disp.Emit(alert.Event{
+					RuleID:   "HOST-06",
+					Severity: "P0",
+					Title:    "Symlink Detected at SSH authorized_keys Path",
+					Details:  fmt.Sprintf("path=%s is a symlink (possible FIM bypass)", full),
+					DedupKey: full + "|symlink",
+				})
+				continue
+			}
 			data, err := readRegularFileLimited(full, 2*1024*1024)
 			if err != nil {
 				continue
@@ -366,17 +377,22 @@ func (m *Monitor) ScanCloudMetadataTheft(procRoot string) {
 		"gce-workload-ce": true,
 		"amazon-ssm-agen": true,
 		"cloud-init":      true,
-		"watchd":          true,
 	}
+	myPID := strconv.Itoa(os.Getpid())
 	for _, e := range entries {
 		if !e.IsDir() || !isDigits(e.Name()) {
 			continue
 		}
 		pid := e.Name()
+		if pid == myPID {
+			continue
+		}
 		commB, _ := os.ReadFile(filepath.Join(procRoot, pid, "comm"))
 		comm := strings.ToLower(strings.TrimSpace(string(commB)))
 		if allowComms[comm] {
-			continue
+			if exe, err := os.Readlink(filepath.Join(procRoot, pid, "exe")); err == nil && isSystemBinaryPath(exe) {
+				continue
+			}
 		}
 		cmdB, err := os.ReadFile(filepath.Join(procRoot, pid, "cmdline"))
 		if err != nil || len(cmdB) == 0 {
@@ -406,39 +422,48 @@ func (m *Monitor) markIntegrityInitialized() {
 }
 
 func hashRegularFileSHA256(path string) (string, error) {
-	info, err := os.Lstat(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		return "", err
 	}
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("skip non-regular file %s", path)
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, io.LimitReader(f, 16*1024*1024)); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func readRegularFileLimited(path string, limit int64) ([]byte, error) {
-	info, err := os.Lstat(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("skip non-regular file %s", path)
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
 	return io.ReadAll(io.LimitReader(f, limit))
+}
+
+func isSystemBinaryPath(exe string) bool {
+	for _, p := range []string{"/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/local/bin/", "/usr/local/sbin/"} {
+		if strings.HasPrefix(exe, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func isDigits(s string) bool {
@@ -453,26 +478,27 @@ func isDigits(s string) bool {
 	return true
 }
 
-// walkProcs iterates numeric PID directories under procRoot, skipping watchd itself,
+// walkProcs iterates numeric PID directories under procRoot, skipping only watchd's own PID,
 // and invokes fn with the PID, trimmed comm, and NUL-normalized cmdline.
 func walkProcs(procRoot string, fn func(pid, comm, cmdline string)) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return
 	}
+	myPID := strconv.Itoa(os.Getpid())
 	for _, e := range entries {
 		if !e.IsDir() || !isDigits(e.Name()) {
 			continue
 		}
 		pid := e.Name()
+		if pid == myPID {
+			continue
+		}
 		commB, err := os.ReadFile(filepath.Join(procRoot, pid, "comm"))
 		if err != nil {
 			continue
 		}
 		comm := strings.TrimSpace(string(commB))
-		if comm == "watchd" {
-			continue
-		}
 		cmdB, _ := os.ReadFile(filepath.Join(procRoot, pid, "cmdline"))
 		cmdline := strings.TrimSpace(strings.ReplaceAll(string(cmdB), "\x00", " "))
 		fn(pid, comm, cmdline)

@@ -14,9 +14,9 @@ import (
 
 // ShroudCloud empirical Linux / cross-platform agentic-framework detection patterns (HOST-09..17).
 var (
-	// HOST-09: edr-lnx-artex-intent-staging-tmp
-	reArtexTmpStage    = regexp.MustCompile(`/tmp/(?:i[0-9]{3,7}(?:[/_. ]|$)|art[ex][0-9]{3,7}|zz[._-]?i[0-9]{3,7})`)
-	reArtexArchExclude = regexp.MustCompile(`/tmp/i[3-6]86(?:[/_. ]|$)`)
+	// HOST-09: ARTEX numbered intent staging under /tmp
+	reArtexTmpStage    = regexp.MustCompile(`/tmp/(?:i[0-9]{3,7}(?:[/_. ]|$)|(?:artex|artx)[0-9]{3,7}|zz[._-]?i[0-9]{3,7})`)
+	reArtexArchExclude = regexp.MustCompile(`^/tmp/i[3-6]86(?:[/_. ]|$)`)
 	reArtexAuthKeyCmd  = regexp.MustCompile(`(ARTX[0-9]+-[0-9]{10}|artex-tunnel-[0-9]+| i[0-9]{4,7}["']? *>>)`)
 
 	// HOST-10: edr-lnx-c2-ssh-remote-forward-tmp-key
@@ -86,7 +86,13 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 	}
 
 	// HOST-09: Numbered intent staging under /tmp or ARTEX authorized_keys append
-	stageHit := reArtexTmpStage.MatchString(cmdline) && !reArtexArchExclude.MatchString(cmdline)
+	stageHit := false
+	for _, mTok := range reArtexTmpStage.FindAllString(cmdline, -1) {
+		if !reArtexArchExclude.MatchString(mTok) {
+			stageHit = true
+			break
+		}
+	}
 	keyAppendHit := strings.Contains(cmdline, "authorized_keys") && reArtexAuthKeyCmd.MatchString(cmdline)
 	if stageHit || keyAppendHit {
 		m.disp.Emit(alert.Event{
@@ -196,8 +202,9 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 }
 
 type tcpSocketConn struct {
-	remIP   string
-	remPort int
+	localPort int
+	remIP     string
+	remPort   int
 }
 
 // ScanProcSocketAnomalies correlates /proc/net/tcp socket inodes with /proc/<pid>/fd/* for HOST-16 and HOST-17.
@@ -256,8 +263,8 @@ func (m *Monitor) ScanProcSocketAnomalies(procRoot string, now time.Time) {
 				continue
 			}
 
-			// HOST-16: sshd / sshd-session connecting out to a public IP (SSH tunnel forwarding)
-			if isSSHD && !isNonPublicShroudCloud(conn.remIP) && !m.allowedExt[conn.remIP] {
+			// HOST-16: sshd / sshd-session opening an outbound connection to a public IP (skip inbound SSH on port 22)
+			if isSSHD && conn.localPort != 22 && !isNonPublicIP(conn.remIP) && !m.allowedExt[conn.remIP] {
 				m.disp.Emit(alert.Event{
 					RuleID:   "HOST-16",
 					Severity: "P1",
@@ -317,13 +324,14 @@ func parseProcNetTCPInodes(content string) map[string]tcpSocketConn {
 		if len(f) < 10 || f[3] != "01" {
 			continue
 		}
+		_, localPort, okLocal := parseHexAddr(f[1])
 		remIP, remPort, ok := parseHexAddr(f[2])
-		if !ok {
+		if !ok || !okLocal {
 			continue
 		}
 		inode := f[9]
 		if inode != "" && inode != "0" {
-			out[inode] = tcpSocketConn{remIP: remIP, remPort: remPort}
+			out[inode] = tcpSocketConn{localPort: localPort, remIP: remIP, remPort: remPort}
 		}
 	}
 	return out
@@ -360,7 +368,7 @@ func isRFC1918(ipStr string) bool {
 	return ip.IsPrivate()
 }
 
-func isNonPublicShroudCloud(ipStr string) bool {
+func isNonPublicIP(ipStr string) bool {
 	if isPrivateOrLoopback(ipStr) {
 		return true
 	}

@@ -37,6 +37,8 @@ type SelfDefenseCfg struct {
 	HeartbeatBearerEnv       string `json:"heartbeat_bearer_env"`
 	AlertOnShutdown          bool   `json:"alert_on_shutdown"`
 	MaintenanceTokenEnv      string `json:"maintenance_token_env"`
+	MaintenanceFile          string `json:"maintenance_file"`
+	MaintenanceMaxMinutes    int    `json:"maintenance_max_minutes"`
 	WatchConfigIntegrity     bool   `json:"watch_config_integrity"`
 }
 
@@ -158,30 +160,30 @@ type DBMonitorCfg struct {
 }
 
 type HostMonitorCfg struct {
-	Enabled               bool     `json:"enabled"`
-	PollIntervalSeconds   int      `json:"poll_interval_seconds"`
-	Interfaces            []string `json:"interfaces"`
-	EgressSpikeMultiplier float64  `json:"egress_spike_multiplier"`
-	EgressMinMBPerMin     float64  `json:"egress_min_mb_per_min"`
-	WatchExternalTCP      bool     `json:"watch_external_tcp"`
-	StrictNoExternalTCP   bool     `json:"strict_no_external_tcp"`
-	NewExtIPsBurstPer5m   int      `json:"new_ext_ips_burst_per_5m"`
-	WatchMySQLPlugins     bool     `json:"watch_mysql_plugins"`
-	MySQLPluginDirs       []string `json:"mysql_plugin_dirs"`
-	WatchWebAndCron       bool     `json:"watch_web_and_cron"`
-	WebDirs               []string `json:"web_dirs"`
-	CronDirs              []string `json:"cron_dirs"`
-	WatchSSHAndPasswd     bool     `json:"watch_ssh_and_passwd"`
-	SSHKeyGlobs           []string `json:"ssh_key_globs"`
-	PasswdPath            string   `json:"passwd_path"`
-	RogueSSHPatterns      []string `json:"rogue_ssh_patterns"`
-	RogueFilePatterns     []string `json:"rogue_file_patterns"`
-	WatchMemoryScraping    bool     `json:"watch_memory_scraping"`
-	ProtectedProcs         []string `json:"protected_procs"`
-	WatchCloudMetadata     bool     `json:"watch_cloud_metadata"`
-	WatchAgenticProcs      bool     `json:"watch_agentic_procs"`
-	InternalSprayThreshold int      `json:"internal_spray_threshold"`
-	WatchLocalLLMServers   bool     `json:"watch_local_llm_servers"`
+	Enabled                  bool     `json:"enabled"`
+	PollIntervalSeconds      int      `json:"poll_interval_seconds"`
+	Interfaces               []string `json:"interfaces"`
+	EgressSpikeMultiplier    float64  `json:"egress_spike_multiplier"`
+	EgressMinMBPerMin        float64  `json:"egress_min_mb_per_min"`
+	WatchExternalTCP         bool     `json:"watch_external_tcp"`
+	StrictNoExternalTCP      bool     `json:"strict_no_external_tcp"`
+	NewExtIPsBurstPer5m      int      `json:"new_ext_ips_burst_per_5m"`
+	WatchMySQLPlugins        bool     `json:"watch_mysql_plugins"`
+	MySQLPluginDirs          []string `json:"mysql_plugin_dirs"`
+	WatchWebAndCron          bool     `json:"watch_web_and_cron"`
+	WebDirs                  []string `json:"web_dirs"`
+	CronDirs                 []string `json:"cron_dirs"`
+	WatchSSHAndPasswd        bool     `json:"watch_ssh_and_passwd"`
+	SSHKeyGlobs              []string `json:"ssh_key_globs"`
+	PasswdPath               string   `json:"passwd_path"`
+	RogueSSHPatterns         []string `json:"rogue_ssh_patterns"`
+	RogueFilePatterns        []string `json:"rogue_file_patterns"`
+	WatchMemoryScraping      bool     `json:"watch_memory_scraping"`
+	ProtectedProcs           []string `json:"protected_procs"`
+	WatchCloudMetadata       bool     `json:"watch_cloud_metadata"`
+	WatchAgenticProcs        bool     `json:"watch_agentic_procs"`
+	InternalSprayThreshold   int      `json:"internal_spray_threshold"`
+	WatchLocalLLMServers     bool     `json:"watch_local_llm_servers"`
 	WatchCloudExfil          bool     `json:"watch_cloud_exfil"`
 	AllowedCloudBuckets      []string `json:"allowed_cloud_buckets"`
 	CloudCredGlobs           []string `json:"cloud_cred_globs"`
@@ -243,27 +245,27 @@ func Default() *Config {
 			ConnSpikeMultiplier: 3.0,
 		},
 		HostMonitor: HostMonitorCfg{
-			Enabled:               true,
-			PollIntervalSeconds:   30,
-			EgressSpikeMultiplier: 3.0,
-			EgressMinMBPerMin:     50.0,
-			WatchExternalTCP:      true,
-			StrictNoExternalTCP:   false,
-			NewExtIPsBurstPer5m:   20,
-			WatchMySQLPlugins:     true,
-			MySQLPluginDirs:       []string{"/usr/lib64/mysql/plugin", "/usr/lib/mysql/plugin"},
-			WatchWebAndCron:       true,
-			WebDirs:               []string{"/var/www/html"},
-			CronDirs:              []string{"/etc/cron.d"},
-			WatchSSHAndPasswd:     true,
-			SSHKeyGlobs:           []string{"/root/.ssh/authorized_keys", "/home/*/.ssh/authorized_keys"},
-			PasswdPath:            "/etc/passwd",
-			WatchMemoryScraping:    true,
-			ProtectedProcs:         []string{"mysqld", "postgres", "vault"},
-			WatchCloudMetadata:     true,
-			WatchAgenticProcs:      true,
-			InternalSprayThreshold: 10,
-			WatchLocalLLMServers:   true,
+			Enabled:                  true,
+			PollIntervalSeconds:      30,
+			EgressSpikeMultiplier:    3.0,
+			EgressMinMBPerMin:        50.0,
+			WatchExternalTCP:         true,
+			StrictNoExternalTCP:      false,
+			NewExtIPsBurstPer5m:      20,
+			WatchMySQLPlugins:        true,
+			MySQLPluginDirs:          []string{"/usr/lib64/mysql/plugin", "/usr/lib/mysql/plugin"},
+			WatchWebAndCron:          true,
+			WebDirs:                  []string{"/var/www/html"},
+			CronDirs:                 []string{"/etc/cron.d"},
+			WatchSSHAndPasswd:        true,
+			SSHKeyGlobs:              []string{"/root/.ssh/authorized_keys", "/home/*/.ssh/authorized_keys"},
+			PasswdPath:               "/etc/passwd",
+			WatchMemoryScraping:      true,
+			ProtectedProcs:           []string{"mysqld", "postgres", "vault"},
+			WatchCloudMetadata:       true,
+			WatchAgenticProcs:        true,
+			InternalSprayThreshold:   10,
+			WatchLocalLLMServers:     true,
 			WatchCloudExfil:          true,
 			WatchKernelNetForwarding: true,
 			CloudCredGlobs: []string{
@@ -290,6 +292,8 @@ func Default() *Config {
 			HeartbeatIntervalSeconds: 60,
 			AlertOnShutdown:          true,
 			MaintenanceTokenEnv:      "WATCHD_MAINTENANCE_TOKEN",
+			MaintenanceFile:          "/run/watchd/maintenance",
+			MaintenanceMaxMinutes:    60,
 			WatchConfigIntegrity:     true,
 		},
 	}

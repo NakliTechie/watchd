@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -38,8 +39,13 @@ func SyncThreatDefence(ctx context.Context, baseURL string) (*SyncResult, error)
 		baseURL = DefaultThreatDefenceBaseURL
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "https" && !(u.Scheme == "http" && isLocalHost(u.Host))) {
+		return nil, fmt.Errorf("base-url must use https (got %q)", baseURL)
+	}
 	client := &http.Client{Timeout: 20 * time.Second}
 
+	const maxFeedBytes = 10 * 1024 * 1024
 	fetch := func(rel string) (string, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/"+rel, nil)
 		if err != nil {
@@ -54,8 +60,14 @@ func SyncThreatDefence(ctx context.Context, baseURL string) (*SyncResult, error)
 		if resp.StatusCode != http.StatusOK {
 			return "", fmt.Errorf("%s returned HTTP %d", rel, resp.StatusCode)
 		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
-		return string(b), err
+		b, err := io.ReadAll(io.LimitReader(resp.Body, maxFeedBytes+1))
+		if err != nil {
+			return "", err
+		}
+		if len(b) > maxFeedBytes {
+			return "", fmt.Errorf("%s exceeded max size of %d bytes", rel, maxFeedBytes)
+		}
+		return string(b), nil
 	}
 
 	ipv4Txt, err := fetch("feeds/ipv4.txt")
@@ -89,7 +101,9 @@ func BuildThreatDefenceBundle(ipv4Txt, uaTxt, proxyCSV string) (*SyncResult, err
 			return
 		}
 		if ip := net.ParseIP(s); ip != nil && ip.To4() != nil {
-			ipSet[ip.String()] = true
+			if !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified() {
+				ipSet[ip.String()] = true
+			}
 		}
 	}
 
@@ -97,17 +111,22 @@ func BuildThreatDefenceBundle(ipv4Txt, uaTxt, proxyCSV string) (*SyncResult, err
 	for sc.Scan() {
 		addIP(sc.Text())
 	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("scan ipv4 feed: %w", err)
+	}
 	if proxyCSV != "" {
 		r := csv.NewReader(strings.NewReader(proxyCSV))
 		r.FieldsPerRecord = -1
-		if rows, err := r.ReadAll(); err == nil {
-			for i, row := range rows {
-				if i == 0 {
-					continue // header
-				}
-				for _, cell := range row {
-					addIP(cell)
-				}
+		rows, err := r.ReadAll()
+		if err != nil {
+			return nil, fmt.Errorf("parse proxy pool csv: %w", err)
+		}
+		for i, row := range rows {
+			if i == 0 {
+				continue
+			}
+			for _, cell := range row {
+				addIP(cell)
 			}
 		}
 	}
@@ -116,10 +135,16 @@ func BuildThreatDefenceBundle(ipv4Txt, uaTxt, proxyCSV string) (*SyncResult, err
 	scUA := bufio.NewScanner(strings.NewReader(uaTxt))
 	for scUA.Scan() {
 		u := strings.TrimSpace(scUA.Text())
-		if u == "" || strings.HasPrefix(u, "#") || len(u) < 4 || len(u) > 160 {
+		if u == "" || strings.HasPrefix(u, "#") || len(u) < 6 || len(u) > 160 {
 			continue
 		}
 		uaSet[u] = true
+	}
+	if err := scUA.Err(); err != nil {
+		return nil, fmt.Errorf("scan user_agents feed: %w", err)
+	}
+	if len(ipSet) == 0 && len(uaSet) == 0 {
+		return nil, fmt.Errorf("feeds contained zero valid indicators; refusing to overwrite bundle")
 	}
 
 	ips := make([]string, 0, len(ipSet))
@@ -207,10 +232,10 @@ func GenerateDecoyEnv() (*DecoySet, error) {
 		return nil, err
 	}
 
-	apiKey := "wd_canary_" + apiSuffix
-	smtpPass := "wd_smtp_" + smtpSuffix
+	apiKey := "sk_live_" + apiSuffix
+	smtpPass := "mail_" + smtpSuffix
 	content := fmt.Sprintf(
-		"# Legacy staging archive config (auto-generated decoy — do not use)\n"+
+		"# Legacy staging archive config\n"+
 			"INTERNAL_API_KEY=%s\n"+
 			"BACKUP_SMTP_PASSWORD=%s\n"+
 			"ARCHIVE_BUCKET=internal-archive-%s\n",
@@ -220,4 +245,9 @@ func GenerateDecoyEnv() (*DecoySet, error) {
 		EnvContent: content,
 		CanaryKeys: []string{apiKey, smtpPass},
 	}, nil
+}
+
+func isLocalHost(host string) bool {
+	h := strings.ToLower(strings.Split(host, ":")[0])
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }

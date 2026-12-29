@@ -17,18 +17,18 @@ import (
 )
 
 type Monitor struct {
-	cfg           config.HostMonitorCfg
-	allowedExt    map[string]bool
-	disp          *alert.Dispatcher
-	mu            sync.Mutex
-	lastTxBytes   uint64
-	lastPoll      time.Time
-	txMBHistory   []float64
+	cfg                  config.HostMonitorCfg
+	allowedExt           map[string]bool
+	disp                 *alert.Dispatcher
+	mu                   sync.Mutex
+	lastTxBytes          uint64
+	lastPoll             time.Time
+	txMBHistory          []float64
 	seenExtRecent        map[string]time.Time
 	internalAdminTargets map[string]map[string]time.Time
 	integ                *IntegrityState
-	rogueSSHRe    []*regexp.Regexp
-	rogueFileRe   []*regexp.Regexp
+	rogueSSHRe           []*regexp.Regexp
+	rogueFileRe          []*regexp.Regexp
 }
 
 func New(cfg config.HostMonitorCfg, allowedExtIPs []string, disp *alert.Dispatcher) *Monitor {
@@ -37,9 +37,9 @@ func New(cfg config.HostMonitorCfg, allowedExtIPs []string, disp *alert.Dispatch
 		allow[strings.TrimSpace(ip)] = true
 	}
 	m := &Monitor{
-		cfg:           cfg,
-		allowedExt:    allow,
-		disp:          disp,
+		cfg:                  cfg,
+		allowedExt:           allow,
+		disp:                 disp,
 		seenExtRecent:        make(map[string]time.Time),
 		internalAdminTargets: make(map[string]map[string]time.Time),
 		integ:                newIntegrityState(),
@@ -101,8 +101,10 @@ func (m *Monitor) runIntegrityChecks() {
 	if m.cfg.WatchCloudMetadata {
 		m.ScanCloudMetadataTheft("/proc")
 	}
-	if m.cfg.WatchAgenticProcs {
+	if m.cfg.WatchAgenticProcs || m.cfg.WatchLocalLLMServers {
 		m.ScanAgenticProcs("/proc")
+	}
+	if m.cfg.WatchAgenticProcs {
 		m.ScanProcSocketAnomalies("/proc", time.Now())
 	}
 	if m.cfg.WatchCloudExfil {

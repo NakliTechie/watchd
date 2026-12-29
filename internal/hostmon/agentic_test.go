@@ -88,6 +88,7 @@ func TestShroudCloudSocketAnomalies(t *testing.T) {
 	tcpContent := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0100000A:C350 0A6433C6:01BB 01 00000000:00000000 00:00000000 00000000     0        0 5001 1 0000000000000000 20 4 0 10 -1
    1: 0100000A:C351 636433C6:01BB 01 00000000:00000000 00:00000000 00000000     0        0 5002 1 0000000000000000 20 4 0 10 -1
+   2: 0100000A:0016 146433C6:D431 01 00000000:00000000 00:00000000 00000000     0        0 5003 1 0000000000000000 20 4 0 10 -1
    2: 0100000A:C352 0200000A:0016 01 00000000:00000000 00:00000000 00000000     0        0 6001 1 0000000000000000 20 4 0 10 -1
    3: 0100000A:C353 0300000A:0016 01 00000000:00000000 00:00000000 00:00000000     0        0 6002 1 0000000000000000 20 4 0 10 -1
    4: 0100000A:C354 0400000A:0016 01 00000000:00000000 00:00000000 00:00000000     0        0 6003 1 0000000000000000 20 4 0 10 -1
@@ -102,7 +103,7 @@ func TestShroudCloudSocketAnomalies(t *testing.T) {
 			_ = os.Symlink(fmt.Sprintf("socket:[%s]", ino), filepath.Join(fdDir, fmt.Sprintf("%d", i+3)))
 		}
 	}
-	mkProcFDs("301", "sshd-session", []string{"5001", "5002"})
+	mkProcFDs("301", "sshd-session", []string{"5001", "5002", "5003"})
 	mkProcFDs("302", "ssh", []string{"6001", "6002", "6003"})
 
 	hm.ScanProcSocketAnomalies(procRoot, time.Now())

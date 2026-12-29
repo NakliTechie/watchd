@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,9 +37,27 @@ type HeartbeatSender struct {
 
 func NewHeartbeatSender(cfg config.SelfDefenseCfg) *HeartbeatSender {
 	return &HeartbeatSender{
-		cfg:    cfg,
-		client: &http.Client{Timeout: 5 * time.Second},
+		cfg: cfg,
+		client: &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
+}
+
+func redactEndpoint(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return "<invalid-url>"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func isLocalTestHost(host string) bool {
+	h := strings.ToLower(strings.Split(host, ":")[0])
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 // Send delivers a single heartbeat to cfg.HeartbeatURL (POST JSON by default, or GET for ping URLs).
@@ -46,13 +66,30 @@ func (h *HeartbeatSender) Send(ctx context.Context, payload HeartbeatPayload) er
 	if target == "" {
 		return nil
 	}
+	u, err := url.Parse(target)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return fmt.Errorf("invalid heartbeat URL")
+	}
 	method := strings.ToUpper(strings.TrimSpace(h.cfg.HeartbeatMethod))
 	if method == "" {
 		method = http.MethodPost
 	}
+	if method != http.MethodPost && method != http.MethodGet {
+		return fmt.Errorf("unsupported heartbeat method %q", method)
+	}
+
+	var token string
+	if h.cfg.HeartbeatBearerEnv != "" {
+		if u.Scheme != "https" && !isLocalTestHost(u.Host) {
+			return fmt.Errorf("refusing to send bearer token over non-HTTPS endpoint %s", redactEndpoint(target))
+		}
+		token = strings.TrimSpace(os.Getenv(h.cfg.HeartbeatBearerEnv))
+		if token == "" {
+			return fmt.Errorf("configured heartbeat_bearer_env %q is empty", h.cfg.HeartbeatBearerEnv)
+		}
+	}
 
 	var req *http.Request
-	var err error
 	if method == http.MethodGet {
 		req, err = http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	} else {
@@ -66,21 +103,20 @@ func (h *HeartbeatSender) Send(ctx context.Context, payload HeartbeatPayload) er
 		}
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("heartbeat request build failed for %s", redactEndpoint(target))
 	}
 	req.Header.Set("User-Agent", "watchd-heartbeat/"+payload.Version)
-	if h.cfg.HeartbeatBearerEnv != "" {
-		if tok := strings.TrimSpace(os.Getenv(h.cfg.HeartbeatBearerEnv)); tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("heartbeat transport failed for %s", redactEndpoint(target))
 	}
-	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("heartbeat endpoint returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("heartbeat endpoint %s returned HTTP %d", redactEndpoint(target), resp.StatusCode)
 	}
 	return nil
 }
@@ -112,13 +148,26 @@ func (h *HeartbeatSender) RunLoop(ctx context.Context, buildPayload func() Heart
 	}
 }
 
-// MaintenanceActive reports whether the configured maintenance token env var is set to a non-empty value.
+// MaintenanceActive reports whether a fresh, time-bounded maintenance sentinel file exists
+// (or the explicit MaintenanceTokenEnv is set). Sentinel files auto-expire after MaintenanceMaxMinutes.
 func MaintenanceActive(cfg config.SelfDefenseCfg) bool {
-	envName := strings.TrimSpace(cfg.MaintenanceTokenEnv)
-	if envName == "" {
-		envName = "WATCHD_MAINTENANCE_TOKEN"
+	if maintFile := strings.TrimSpace(cfg.MaintenanceFile); maintFile != "" {
+		if info, err := os.Stat(maintFile); err == nil && info.Mode().IsRegular() {
+			maxMin := cfg.MaintenanceMaxMinutes
+			if maxMin <= 0 {
+				maxMin = 60
+			}
+			age := time.Since(info.ModTime())
+			if age >= -1*time.Minute && age <= time.Duration(maxMin)*time.Minute {
+				return true
+			}
+		}
 	}
-	return strings.TrimSpace(os.Getenv(envName)) != ""
+	envName := strings.TrimSpace(cfg.MaintenanceTokenEnv)
+	if envName != "" && strings.TrimSpace(os.Getenv(envName)) != "" {
+		return true
+	}
+	return false
 }
 
 // EmitShutdownTamper emits a P0 WATCHD-TAMPER alert on unexpected shutdown unless maintenance mode is active.
@@ -126,11 +175,15 @@ func EmitShutdownTamper(cfg config.SelfDefenseCfg, disp *alert.Dispatcher, reaso
 	if !cfg.AlertOnShutdown || MaintenanceActive(cfg) {
 		return
 	}
+	hint := cfg.MaintenanceFile
+	if hint == "" {
+		hint = cfg.MaintenanceTokenEnv
+	}
 	disp.Emit(alert.Event{
 		RuleID:   "WATCHD-TAMPER",
 		Severity: "P0",
 		Title:    "watchd Received Unexpected Shutdown Signal",
-		Details:  fmt.Sprintf("reason=%s (set %s for planned maintenance)", reason, cfg.MaintenanceTokenEnv),
+		Details:  fmt.Sprintf("reason=%s (touch %s for planned maintenance)", reason, hint),
 		DedupKey: "watchd-shutdown|" + reason,
 		Meta:     map[string]string{"asset": "daemon:watchd"},
 	})
@@ -152,7 +205,6 @@ func NewConfigIntegrityWatcher(cfg config.SelfDefenseCfg, cfgPath, rulesDir stri
 		cfgPath:  cfgPath,
 		rulesDir: rulesDir,
 		disp:     disp,
-		baseline: make(map[string]string),
 	}
 	w.baseline = w.snapshot()
 	return w

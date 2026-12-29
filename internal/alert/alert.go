@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -180,6 +181,9 @@ func (d *Dispatcher) Emit(ev Event) {
 	}
 	if ev.Host == "" {
 		ev.Host = d.hostname
+	}
+	if ev.Meta != nil {
+		ev.Meta = maps.Clone(ev.Meta)
 	}
 	enrichVerdict(&ev)
 

@@ -72,8 +72,8 @@ func (m *Monitor) EvaluateCloudExfilProcess(pid, comm, cmdline, exePath, rawEnvi
 		"pid":   pid,
 	}
 
-	// HOST-19: Cloud storage exfiltration command targeting an unallowlisted bucket/endpoint
-	if (reCloudUploadCmd.MatchString(cmdline) || reCurlCloudPut.MatchString(cmdline)) && !m.matchesAllowedCloudBucket(cmdline) {
+	// HOST-19: Cloud storage exfiltration command targeting an unallowlisted remote destination
+	if isCloudUploadToUnallowlistedDest(cmdline, m.cfg.AllowedCloudBuckets) {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-19",
 			Severity: "P0",
@@ -161,6 +161,17 @@ func (m *Monitor) ScanCloudCredFiles(credGlobs []string) {
 			continue
 		}
 		for _, full := range matches {
+			if linfo, lerr := os.Lstat(full); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+				m.disp.Emit(alert.Event{
+					RuleID:   "HOST-21",
+					Severity: "P0",
+					Title:    "Symlink Detected at Local Cloud Credential Path",
+					Details:  fmt.Sprintf("path=%s is a symlink (possible FIM bypass)", full),
+					DedupKey: "cloud-cred-symlink|" + full,
+					Meta:     map[string]string{"asset": "file:" + full},
+				})
+				continue
+			}
 			data, err := readRegularFileLimited(full, 2*1024*1024)
 			if err != nil {
 				continue
@@ -201,14 +212,61 @@ func (m *Monitor) ScanCloudCredFiles(credGlobs []string) {
 	m.integ.cloudCredHash = next
 }
 
-func (m *Monitor) matchesAllowedCloudBucket(cmdline string) bool {
-	if len(m.cfg.AllowedCloudBuckets) == 0 {
+func isCloudUploadToUnallowlistedDest(cmdline string, allowedBuckets []string) bool {
+	if reCurlCloudPut.MatchString(cmdline) {
+		for _, tok := range strings.Fields(cmdline) {
+			if strings.HasPrefix(strings.ToLower(tok), "https://") || strings.HasPrefix(strings.ToLower(tok), "http://") {
+				return !matchesAllowedDest(tok, allowedBuckets)
+			}
+		}
+		return true
+	}
+	if !reCloudUploadCmd.MatchString(cmdline) {
 		return false
 	}
-	low := strings.ToLower(cmdline)
-	for _, b := range m.cfg.AllowedCloudBuckets {
-		b = strings.ToLower(strings.TrimSpace(b))
-		if b != "" && strings.Contains(low, b) {
+	// Extract the destination (last non-flag operand) and require it to be a remote cloud target (not a local download path).
+	fields := strings.Fields(cmdline)
+	dest := ""
+	for i := len(fields) - 1; i >= 0; i-- {
+		tok := fields[i]
+		if !strings.HasPrefix(tok, "-") {
+			dest = tok
+			break
+		}
+	}
+	if dest == "" || !isRemoteCloudTarget(dest) {
+		return false
+	}
+	return !matchesAllowedDest(dest, allowedBuckets)
+}
+
+func isRemoteCloudTarget(tok string) bool {
+	low := strings.ToLower(tok)
+	for _, pref := range []string{"s3://", "gs://", "https://", "http://", "az://", "abfs://", "wasbs://"} {
+		if strings.HasPrefix(low, pref) {
+			return true
+		}
+	}
+	// rclone / mc remote syntax: remote:bucket/path (excluding Windows drive letters or local paths starting with /)
+	if !strings.HasPrefix(tok, "/") && !strings.HasPrefix(tok, ".") {
+		if idx := strings.IndexByte(tok, ':'); idx > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesAllowedDest(dest string, allowedBuckets []string) bool {
+	if len(allowedBuckets) == 0 {
+		return false
+	}
+	lowDest := strings.ToLower(strings.TrimRight(dest, "/"))
+	for _, b := range allowedBuckets {
+		b = strings.ToLower(strings.TrimSpace(strings.TrimRight(b, "/")))
+		if b == "" {
+			continue
+		}
+		if lowDest == b || strings.HasPrefix(lowDest, b+"/") {
 			return true
 		}
 	}

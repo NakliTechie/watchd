@@ -17,7 +17,7 @@ var (
 	reForgottenPath = regexp.MustCompile(`(?i)/(?:provision|legacy|internal|admin|setup|debug|v0|migrate)(?:/|\?|$)`)
 	reBase64Token   = regexp.MustCompile(`[A-Za-z0-9+/]{16,}={0,2}`)
 	reUserIDParam   = regexp.MustCompile(`(?i)(?:user_id|userid|username|account_id|login)=([^&\s]+)`)
-	reAIConfigProbe = regexp.MustCompile(`(?i)/(?:\.claude/(?:\.credentials\.json|settings(?:\.local)?\.json)|\.config/claude/\.credentials\.json|\.mcp\.json|\.cursor/(?:mcp\.json|rules/)|\.vscode/mcp\.json|\.gemini/settings\.json)`)
+	reAIConfigProbe = regexp.MustCompile(`(?i)/(?:\.claude/(?:\.credentials\.json|settings(?:\.local)?\.json)|\.claude\.json|\.config/claude/\.credentials\.json|\.codex/auth\.json|\.mcp\.json|\.cursor/(?:mcp\.json|rules/)|\.vscode/mcp\.json|\.gemini/(?:settings|oauth_creds)\.json)`)
 )
 
 // ProcessNginxAccessLine parses generic Nginx/Apache combined access logs for early web-tier probes.
@@ -28,29 +28,43 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 		return
 	}
 	ip, method, rawPath, status, ua := m[1], m[3], m[4], m[5], m[6]
-	if e.allowIPs[ip] {
+	if e.isAllowlisted(ip) {
 		return
 	}
 
+	e.evalCustomRegexes("nginx_access", line)
+
+	// Parse clean URL path (without query) for safe alerting and path-only checks.
+	cleanPath := rawPath
+	if idx := strings.IndexByte(rawPath, '?'); idx >= 0 {
+		cleanPath = rawPath[:idx]
+	}
 	decodedPath, _ := url.QueryUnescape(rawPath)
 	if decodedPath == "" {
 		decodedPath = rawPath
 	}
-	meta := map[string]string{
-		"ip":     ip,
-		"method": method,
-		"path":   rawPath,
-		"status": status,
+	decodedPathOnly, err := url.PathUnescape(cleanPath)
+	if err != nil || decodedPathOnly == "" {
+		decodedPathOnly = cleanPath
 	}
 
-	if e.attackerIPs[ip] {
+	baseMeta := func() map[string]string {
+		return map[string]string{
+			"ip":     ip,
+			"method": method,
+			"path":   cleanPath,
+			"status": status,
+		}
+	}
+
+	if e.isAttackerIP(ip) {
 		e.disp.Emit(alert.Event{
 			RuleID:   "NGINX-IOC-IP",
 			Severity: "P0",
-			Title:    fmt.Sprintf("Known attacker IP %s hit %s %s (HTTP %s)", ip, method, rawPath, status),
+			Title:    fmt.Sprintf("Known attacker IP %s hit %s %s (HTTP %s)", ip, method, cleanPath, status),
 			Details:  fmt.Sprintf("source=nginx_access ip=%s status=%s ua=%q", ip, status, ua),
-			DedupKey: ip + "|" + rawPath,
-			Meta:     meta,
+			DedupKey: ip + "|" + cleanPath,
+			Meta:     baseMeta(),
 		})
 	}
 
@@ -71,60 +85,65 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 		e.disp.Emit(alert.Event{
 			RuleID:   "NGINX-SQLI-PROBE",
 			Severity: "P0",
-			Title:    fmt.Sprintf("SQL injection / DDL probe from %s on %s", ip, rawPath),
+			Title:    fmt.Sprintf("SQL injection / DDL probe from %s on %s", ip, cleanPath),
 			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s", ip, method, status),
-			DedupKey: ip + "|sqli|" + rawPath,
-			Meta:     meta,
+			DedupKey: ip + "|sqli|" + cleanPath,
+			Meta:     baseMeta(),
 		})
 	}
 
-	// Scanner UA or probing forgotten/provisioning routes
+	// High-volume failed auth attempts against a single user_id (dedicated 5m window)
 	if um := reUserIDParam.FindStringSubmatch(decodedPath); um != nil && (status == "401" || status == "403" || status == "429") {
 		uid := strings.ToLower(um[1])
 		e.mu.Lock()
 		now := time.Now().UTC()
-		times := append(e.keyUpdTimes["uid:"+uid], now)
-		cutoff := now.Add(-5 * time.Minute)
-		kept := times[:0]
-		for _, t := range times {
-			if t.After(cutoff) {
-				kept = append(kept, t)
+		if len(e.nginxUserFails) < e.maxMapSize || e.nginxUserFails[uid] != nil {
+			times := append(e.nginxUserFails[uid], now)
+			cutoff := now.Add(-5 * time.Minute)
+			kept := times[:0]
+			for _, t := range times {
+				if t.After(cutoff) {
+					kept = append(kept, t)
+				}
 			}
-		}
-		e.keyUpdTimes["uid:"+uid] = kept
-		count := len(kept)
-		e.mu.Unlock()
-		thresh := e.cfg.Thresholds.SSHAuthFailsPer5m
-		if thresh <= 0 {
-			thresh = 15
-		}
-		if count >= thresh {
-			meta["user_id"] = alert.MaskSecret(uid)
-			e.disp.Emit(alert.Event{
-				RuleID:   "NGINX-USER-BRUTEFORCE",
-				Severity: "P0",
-				Title:    fmt.Sprintf("High-volume brute-force burst (%d failed attempts in 5m) against single user_id on %s", count, rawPath),
-				Details:  fmt.Sprintf("source=nginx_access ip=%s user_id_hash=%s status=%s", ip, alert.MaskSecret(uid), status),
-				DedupKey: "uid-bf|" + uid,
-				Meta:     meta,
-			})
+			e.nginxUserFails[uid] = kept
+			count := len(kept)
+			e.mu.Unlock()
+			thresh := e.cfg.Thresholds.SSHAuthFailsPer5m
+			if thresh <= 0 {
+				thresh = 15
+			}
+			if count >= thresh {
+				bfMeta := baseMeta()
+				bfMeta["user_id"] = alert.MaskSecret(uid)
+				e.disp.Emit(alert.Event{
+					RuleID:   "NGINX-USER-BRUTEFORCE",
+					Severity: "P0",
+					Title:    fmt.Sprintf("High-volume brute-force burst (%d failed attempts in 5m) against single user_id on %s", count, cleanPath),
+					Details:  fmt.Sprintf("source=nginx_access ip=%s user_id_hash=%s status=%s", ip, alert.MaskSecret(uid), status),
+					DedupKey: "uid-bf|" + uid,
+					Meta:     bfMeta,
+				})
+			}
+		} else {
+			e.mu.Unlock()
 		}
 	}
 
-	if reAIConfigProbe.MatchString(decodedPath) {
+	if reAIConfigProbe.MatchString(decodedPathOnly) {
 		sev := "P1"
-		title := fmt.Sprintf("AI assistant credential/MCP config probe from %s on %s (HTTP %s)", ip, rawPath, status)
-		if status == "200" {
+		title := fmt.Sprintf("AI assistant credential/MCP config probe from %s on %s (HTTP %s)", ip, cleanPath, status)
+		if status == "200" && method != "HEAD" {
 			sev = "P0"
-			title = fmt.Sprintf("AI assistant credential/MCP config EXPOSED (HTTP 200) to %s on %s — rotate tokens", ip, rawPath)
+			title = fmt.Sprintf("AI assistant credential/MCP config returned HTTP 200 to %s on %s — verify exposure and rotate tokens", ip, cleanPath)
 		}
 		e.disp.Emit(alert.Event{
 			RuleID:   "NGINX-AI-CONFIG-PROBE",
 			Severity: sev,
 			Title:    title,
 			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s ua=%q", ip, method, status, ua),
-			DedupKey: ip + "|aiconf|" + rawPath + "|" + status,
-			Meta:     meta,
+			DedupKey: ip + "|aiconf|" + cleanPath + "|" + status,
+			Meta:     baseMeta(),
 		})
 	}
 
@@ -132,19 +151,19 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 		e.disp.Emit(alert.Event{
 			RuleID:   "NGINX-SCANNER-UA",
 			Severity: "P1",
-			Title:    fmt.Sprintf("Offensive scanner UA from %s on %s", ip, rawPath),
+			Title:    fmt.Sprintf("Offensive scanner UA from %s on %s", ip, cleanPath),
 			Details:  fmt.Sprintf("source=nginx_access ip=%s status=%s ua=%q", ip, status, ua),
 			DedupKey: ip + "|ua",
-			Meta:     meta,
+			Meta:     baseMeta(),
 		})
-	} else if reForgottenPath.MatchString(decodedPath) && (status == "401" || status == "403" || status == "404" || status == "500") {
+	} else if reForgottenPath.MatchString(decodedPathOnly) && (status == "401" || status == "403" || status == "404" || status == "500") {
 		e.disp.Emit(alert.Event{
 			RuleID:   "NGINX-ZOMBIE-PROBE",
 			Severity: "P1",
-			Title:    fmt.Sprintf("Probing on sensitive/forgotten route %s from %s (HTTP %s)", rawPath, ip, status),
+			Title:    fmt.Sprintf("Probing on sensitive/forgotten route %s from %s (HTTP %s)", cleanPath, ip, status),
 			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s", ip, method, status),
-			DedupKey: ip + "|zombie|" + rawPath,
-			Meta:     meta,
+			DedupKey: ip + "|zombie|" + cleanPath,
+			Meta:     baseMeta(),
 		})
 	}
 }
@@ -152,6 +171,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 // ProcessSQLErrorLogLine detects database foothold and privilege escalation attempts in SQL error and audit logs.
 func (e *Engine) ProcessSQLErrorLogLine(line string) {
 	e.linesScanned.Add(1)
+	e.evalCustomRegexes("sql_errorlog", line)
 	if !reSQLFoothold.MatchString(line) {
 		return
 	}

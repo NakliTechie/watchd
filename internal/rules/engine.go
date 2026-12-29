@@ -58,20 +58,21 @@ type Engine struct {
 	bundle       atomic.Pointer[CompiledBundle]
 	linesScanned atomic.Int64
 
-	mu            sync.Mutex
-	slash24Seen   map[string]map[string]time.Time // prefix -> ip -> ts
-	ipBindAccts   map[string]map[string]time.Time // ip -> acct -> ts
-	sprayAccts    map[string]map[string]time.Time // ip -> cid -> ts
-	mailSendAccts map[string]map[string]time.Time // ip -> cid -> ts
-	logOffsets    map[string]map[string]time.Time // ip/key -> offset -> ts (5m)
-	logRate       map[string][]time.Time          // ip/key -> timestamps (1m)
-	smtpAccts     map[string]map[string]time.Time // ip -> cid -> ts
-	smtpAuthFails map[string][]time.Time          // ip -> timestamps (5m)
-	smtpAuthUsers map[string]map[string]time.Time // ip -> user -> ts (1h)
-	sshAuthFails  map[string][]time.Time          // ip -> timestamps (5m)
-	twoFAAccts    map[string]map[string]time.Time // ip -> cid -> ts
-	keyNameAccts  map[string]map[string]time.Time // keyname -> cid -> ts
-	keyUpdTimes   map[string][]time.Time          // cid -> timestamps
+	mu             sync.Mutex
+	slash24Seen    map[string]map[string]time.Time // prefix -> ip -> ts
+	ipBindAccts    map[string]map[string]time.Time // ip -> acct -> ts
+	sprayAccts     map[string]map[string]time.Time // ip -> cid -> ts
+	mailSendAccts  map[string]map[string]time.Time // ip -> cid -> ts
+	logOffsets     map[string]map[string]time.Time // ip/key -> offset -> ts (5m)
+	logRate        map[string][]time.Time          // ip/key -> timestamps (1m)
+	smtpAccts      map[string]map[string]time.Time // ip -> cid -> ts
+	smtpAuthFails  map[string][]time.Time          // ip -> timestamps (5m)
+	smtpAuthUsers  map[string]map[string]time.Time // ip -> user -> ts (1h)
+	sshAuthFails   map[string][]time.Time          // ip -> timestamps (5m)
+	twoFAAccts     map[string]map[string]time.Time // ip -> cid -> ts
+	keyNameAccts   map[string]map[string]time.Time // keyname -> cid -> ts
+	keyUpdTimes    map[string][]time.Time          // cid -> timestamps
+	nginxUserFails map[string][]time.Time          // user_id -> timestamps (5m)
 }
 
 func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
@@ -108,6 +109,7 @@ func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
 		twoFAAccts:     make(map[string]map[string]time.Time),
 		keyNameAccts:   make(map[string]map[string]time.Time),
 		keyUpdTimes:    make(map[string][]time.Time),
+		nginxUserFails: make(map[string][]time.Time),
 	}
 	for _, lb := range cfg.TrustedLBIPs {
 		s := strings.TrimSpace(lb)
@@ -167,8 +169,8 @@ func (e *Engine) ReloadRulesDir(dir string) error {
 	e.bundleMu.Lock()
 	e.localBundle = cb
 	merged := MergeBundles(e.localBundle, e.remoteBundle)
-	e.bundleMu.Unlock()
 	e.bundle.Store(merged)
+	e.bundleMu.Unlock()
 	return nil
 }
 
@@ -177,8 +179,8 @@ func (e *Engine) UpdateRemoteBundle(cb *CompiledBundle) {
 	e.bundleMu.Lock()
 	e.remoteBundle = cb
 	merged := MergeBundles(e.localBundle, e.remoteBundle)
-	e.bundleMu.Unlock()
 	e.bundle.Store(merged)
+	e.bundleMu.Unlock()
 }
 
 // StartHotReloader watches RulesDir mtime and optional BundleURL for zero-restart updates.
@@ -261,6 +263,7 @@ func (e *Engine) SweepExpired(now time.Time) {
 	pruneTimeSlices(e.smtpAuthFails, now.Add(-5*time.Minute))
 	pruneTimeSlices(e.sshAuthFails, now.Add(-5*time.Minute))
 	pruneTimeSlices(e.keyUpdTimes, now.Add(-2*time.Minute))
+	pruneTimeSlices(e.nginxUserFails, now.Add(-5*time.Minute))
 }
 
 func (e *Engine) WindowMapSizes() int {
@@ -269,7 +272,8 @@ func (e *Engine) WindowMapSizes() int {
 	return len(e.slash24Seen) + len(e.ipBindAccts) + len(e.sprayAccts) +
 		len(e.mailSendAccts) + len(e.logOffsets) + len(e.logRate) +
 		len(e.smtpAccts) + len(e.smtpAuthFails) + len(e.smtpAuthUsers) +
-		len(e.sshAuthFails) + len(e.twoFAAccts) + len(e.keyNameAccts) + len(e.keyUpdTimes)
+		len(e.sshAuthFails) + len(e.twoFAAccts) + len(e.keyNameAccts) +
+		len(e.keyUpdTimes) + len(e.nginxUserFails)
 }
 
 func pruneOuterMap(store map[string]map[string]time.Time, cutoff time.Time) {
