@@ -62,6 +62,8 @@ func mapEventToWardSignal(ev Event) WardSignal {
 		kind = "sqli_probe"
 	case strings.Contains(lowRule, "ioc"):
 		kind = "ioc_primary"
+	case strings.Contains(lowRule, "bruteforce") || strings.Contains(lowRule, "brute_force"):
+		kind = "brute_force"
 	case strings.Contains(lowRule, "2fa") || strings.Contains(lowRule, "otp") || strings.Contains(lowRule, "spray"):
 		kind = "otp_flood"
 	case strings.Contains(lowRule, "egress") || strings.Contains(lowRule, "metadata"):

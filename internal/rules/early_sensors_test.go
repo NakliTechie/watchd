@@ -30,7 +30,12 @@ func TestNginxAccessAndSQLErrorLogSensors(t *testing.T) {
 	// Stage 5 database foothold in SQL error log
 	eng.ProcessSQLErrorLogLine(`2026-12-29 10:02:00 spid54 Client 10.240.1.9 executed: CREATE LOGIN rogue WITH PASSWORD='x'; ALTER SERVER ROLE sysadmin ADD MEMBER rogue`)
 
-	if disp.TotalCount() < 3 {
-		t.Fatalf("expected >= 3 alerts (IOC IP, base64 SQLi, zombie probe / SQL foothold), got %d", disp.TotalCount())
+	// High-volume brute force against a single user_id
+	for i := 0; i < 16; i++ {
+		eng.ProcessNginxAccessLine(`198.51.100.88 - - [29/Dec/2026:10:03:00 +0000] "POST /v1/login?user_id=victim42 HTTP/1.1" 401 64 "-" "Mozilla/5.0"`)
+	}
+
+	if disp.TotalCount() < 4 {
+		t.Fatalf("expected >= 4 alerts (IOC IP, base64 SQLi, SQL foothold, user_id brute force), got %d", disp.TotalCount())
 	}
 }

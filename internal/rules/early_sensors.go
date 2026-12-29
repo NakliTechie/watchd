@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/NakliTechie/watchd/internal/alert"
 )
@@ -15,6 +16,7 @@ var (
 	reSQLFoothold   = regexp.MustCompile(`(?i)\b(create\s+(?:user|login|role)|alter\s+(?:role|login|server\s+role)\s+.*(?:sysadmin|admin|superuser)|grant\s+all|xp_cmdshell|sp_configure\s+.*xp_cmdshell|copy\s+.*\s+to\s+program|into\s+(?:outfile|dumpfile))\b`)
 	reForgottenPath = regexp.MustCompile(`(?i)/(?:provision|legacy|internal|admin|setup|debug|v0|migrate)(?:/|\?|$)`)
 	reBase64Token   = regexp.MustCompile(`[A-Za-z0-9+/]{16,}={0,2}`)
+	reUserIDParam   = regexp.MustCompile(`(?i)(?:user_id|userid|username|account_id|login)=([^&\s]+)`)
 )
 
 // ProcessNginxAccessLine parses generic Nginx/Apache combined access logs (Stage 1-4 early web-tier sensor).
@@ -76,6 +78,38 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 	}
 
 	// Scanner UA or probing forgotten/provisioning routes
+	if um := reUserIDParam.FindStringSubmatch(decodedPath); um != nil && (status == "401" || status == "403" || status == "429") {
+		uid := strings.ToLower(um[1])
+		e.mu.Lock()
+		now := time.Now().UTC()
+		times := append(e.keyUpdTimes["uid:"+uid], now)
+		cutoff := now.Add(-5 * time.Minute)
+		kept := times[:0]
+		for _, t := range times {
+			if t.After(cutoff) {
+				kept = append(kept, t)
+			}
+		}
+		e.keyUpdTimes["uid:"+uid] = kept
+		count := len(kept)
+		e.mu.Unlock()
+		thresh := e.cfg.Thresholds.SSHAuthFailsPer5m
+		if thresh <= 0 {
+			thresh = 15
+		}
+		if count >= thresh {
+			meta["user_id"] = alert.MaskSecret(uid)
+			e.disp.Emit(alert.Event{
+				RuleID:   "NGINX-USER-BRUTEFORCE",
+				Severity: "P0",
+				Title:    fmt.Sprintf("High-volume brute-force burst (%d failed attempts in 5m) against single user_id on %s", count, rawPath),
+				Details:  fmt.Sprintf("source=nginx_access ip=%s user_id_hash=%s status=%s", ip, alert.MaskSecret(uid), status),
+				DedupKey: "uid-bf|" + uid,
+				Meta:     meta,
+			})
+		}
+	}
+
 	if reBadUA.MatchString(ua) {
 		e.disp.Emit(alert.Event{
 			RuleID:   "NGINX-SCANNER-UA",
