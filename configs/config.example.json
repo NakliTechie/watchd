@@ -10,6 +10,7 @@
   "check_lb_via": false,
   "expected_via_header": "",
   "log_inputs": [
+    { "path": "/var/log/nginx/access.log", "type": "nginx_access" },
     { "path": "/var/log/app/api-requests.log", "type": "http_json" },
     { "path": "/var/log/app/audit-stream.log", "type": "audit_delim" },
     { "path": "/var/log/auth.log", "type": "ssh_auth" }
@@ -21,8 +22,8 @@
     "silent": true,
     "queue_size": 256,
     "routes": {
-      "P0": ["slack", "sms", "email", "gcp", "aws"],
-      "P1": ["slack", "email", "gcp", "aws"],
+      "P0": ["slack", "sms", "email", "gcp", "aws", "ward"],
+      "P1": ["slack", "email", "gcp", "aws", "ward"],
       "P2": []
     },
     "sinks": {
@@ -53,6 +54,11 @@
         "region": "us-east-1",
         "access_key_env": "WATCHER_AWS_ACCESS_KEY_ID",
         "secret_key_env": "WATCHER_AWS_SECRET_ACCESS_KEY"
+      },
+      "ward": {
+        "signals_file": "",
+        "webhook_url": "",
+        "bearer_token_env": ""
       }
     }
   },
@@ -126,6 +132,42 @@
     "rogue_file_patterns": [],
     "watch_memory_scraping": true,
     "protected_procs": ["mysqld", "postgres", "vault"],
-    "watch_cloud_metadata": true
+    "watch_cloud_metadata": true,
+    "watch_agentic_procs": true,
+    "internal_spray_threshold": 10,
+    "watch_local_llm_servers": true,
+    "watch_cloud_exfil": true,
+    "allowed_cloud_buckets": [],
+    "cloud_cred_globs": [
+      "/root/.aws/credentials",
+      "/home/*/.aws/credentials",
+      "/root/.config/gcloud/credentials.db",
+      "/home/*/.config/gcloud/credentials.db",
+      "/root/.config/gcloud/application_default_credentials.json",
+      "/home/*/.config/gcloud/application_default_credentials.json",
+      "/root/.azure/accessTokens.json",
+      "/home/*/.azure/accessTokens.json",
+      "/root/.azure/msal_token_cache.json",
+      "/home/*/.azure/msal_token_cache.json",
+      "/root/.config/rclone/rclone.conf",
+      "/home/*/.config/rclone/rclone.conf",
+      "/root/.s3cfg",
+      "/home/*/.s3cfg",
+      "/root/.mc/config.json",
+      "/home/*/.mc/config.json"
+    ],
+    "watch_kernel_net_forwarding": true,
+    "enable_ebpf": true
+  },
+  "self_defense": {
+    "heartbeat_url": "",
+    "heartbeat_method": "POST",
+    "heartbeat_interval_seconds": 60,
+    "heartbeat_bearer_env": "",
+    "alert_on_shutdown": true,
+    "maintenance_token_env": "WATCHD_MAINTENANCE_TOKEN",
+    "maintenance_file": "/run/watchd/maintenance",
+    "maintenance_max_minutes": 60,
+    "watch_config_integrity": true
   }
 }

@@ -24,7 +24,7 @@
 | macOS (arm64 CLI) | `curl -fsSLO https://github.com/atrium-solutions/watchd/releases/latest/download/watchd-darwin-arm64 && chmod +x watchd-darwin-arm64 && mv watchd-darwin-arm64 /usr/local/bin/watchd` |
 | From source | `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o watchd ./cmd/watchd` |
 
-Copy the example config and systemd unit, then start the daemon or run an offline scan against any `.log`, `.log.gz`, `.zip`, or `.csv` file without installing the service.
+Copy the example config and systemd unit, then start the daemon or scan any `.log`, `.log.gz`, `.zip`, or `.csv` file offline without installing a service.
 
 ```bash
 sudo mkdir -p /etc/watchd/rules.d
@@ -33,13 +33,13 @@ sudo cp deploy/watchd.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now watchd
 ```
 
-Validate configuration and rule bundles before deploying with `watchd validate -config configs/config.example.json -rules configs/rules.d`.
+Validate your config and rule bundles before deploying with `watchd validate -config configs/config.example.json -rules configs/rules.d`.
 
 ## Why
 
-Your Linux servers handle web requests, SSH logins, cron jobs, cloud CLI transfers, and database queries, and automated intrusions often execute and exit in milliseconds before an external alert fires. Heavyweight SIEM and EDR stacks require multi-gigabyte managers and vendor accounts, while ad-hoc scripts miss sliding-window bursts, BYO-key cloud exfiltration, and kernel-level changes.
+Your Linux servers handle web requests, SSH logins, cron jobs, cloud CLI transfers, and database queries, and automated intrusions often execute and exit in milliseconds before an external alert fires. Full SIEM and EDR stacks require multi-gigabyte managers and vendor accounts, while ad-hoc scripts miss sliding-window bursts, BYO-key cloud exfiltration, and kernel-level changes.
 
-`watchd` runs as a silent systemd daemon under `MemoryMax=128M` and `CPUQuota=15%`, combining L7 log sensors, file-integrity monitoring, MySQL spike detection, and embedded CO-RE eBPF (`sys_enter_execve` and `sys_enter_connect`) with automatic fallback to `/proc` polling on macOS or kernels below `5.8`. Every alert carries a verdict (`CONFIRMED_HOSTILE`, `SUSPICIOUS_VERIFY`, or `INFO`), a confidence score, and a one-line next step.
+`watchd` runs as a silent systemd daemon under `MemoryMax=128M` and `CPUQuota=15%`, combining L7 log sensors, file-integrity monitoring, MySQL spike detection, and embedded CO-RE eBPF (`sys_enter_execve` and `sys_enter_connect`). On macOS or Linux kernels below `5.8`, it falls back automatically to `/proc` polling. Every alert carries a verdict (`CONFIRMED_HOSTILE`, `SUSPICIOUS_VERIFY`, or `INFO`), a confidence score, and a one-line next step.
 
 ## Results
 
@@ -53,7 +53,7 @@ Your Linux servers handle web requests, SSH logins, cron jobs, cloud CLI transfe
 
 Sync MIT-licensed agentic-framework indicators from `ThreatDefence/agentic-attack-detections` into `/etc/watchd/rules.d/` with `watchd sync-feeds`, or drop custom JSON bundles that hot-reload atomically while rejecting invalid regexes with `WATCHER-CONFIG-ERR`. Generate per-install randomized honey `.env` credentials paired with `canary_keys` using `watchd gen-decoy`.
 
-Configure `self_defense.heartbeat_url` (or `-heartbeat-url`) for an external dead-man's-switch heartbeat, and rely on `WATCHD-TAMPER` alerts for unexpected `SIGTERM` shutdowns or runtime config edits unless a time-bounded `/run/watchd/maintenance` sentinel file is active.
+Point `self_defense.heartbeat_url` at a `POST` JSON webhook or `GET` ping monitor (Healthchecks.io, Uptime Kuma) so missing heartbeats alert if `root` stops the daemon or blocks egress; see [Architecture](docs/ARCHITECTURE.md#self-defense-heartbeat-and-anti-tamper-internalhostmonselfdefensego) for the JSON block and time-bounded `/run/watchd/maintenance` sentinel.
 
 ## Multi-channel alerting
 

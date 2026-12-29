@@ -1,36 +1,53 @@
 # Architecture
 
-`watchd` is a single static Go binary built exclusively on the Go standard library. It combines compiled streaming sensors with hot-reloadable JSON rule and IOC bundles.
+`watchd` is a single static Go binary (`CGO_ENABLED=0`) that embeds a `13 KB` CO-RE eBPF ELF object (`internal/ebpfmon/watchd_sensors_bpfel.o`) loaded via pure-Go `cilium/ebpf`. It combines real-time kernel tracepoints, `/proc` host-integrity snapshots, streaming L7 log sensors, offline forensic hunting, and hot-reloadable JSON rule bundles.
 
-## Hybrid Detection Model
+## Detection Layers
 
-1. **Compiled in the Go binary (`internal/`):**
-   - Rotating file tailer with inode and truncation tracking (`internal/tailer`).
-   - Bounded sliding-window rule engine with periodic TTL eviction (`internal/rules`).
-   - MySQL slow-log and `SHOW GLOBAL STATUS` spike monitor (`internal/dbmon`).
-   - Linux `/proc/net/dev`, `/proc/net/tcp`, `/proc/<pid>`, and file-integrity monitors (`internal/hostmon`).
-   - Asynchronous multi-channel alert dispatcher with severity routing and retries (`internal/alert`).
-2. **Hot-reloaded at runtime (`rules.d/*.json` and optional `bundle_url`):**
-   - Custom regex rules scoped by `log_type`.
-   - IOC sets (`attacker_ips`, `planted_keys`, `leaked_internal_keys`, `canary_keys`, `tier0_accounts`, `sensitive_domains`, `campaign_patterns`, `rogue_users`).
-   - Allowlists (`allowlist_ips`, `allowlist_cidrs`).
+1. **Kernel eBPF sensors (`internal/ebpfmon`, Linux `>= 5.8` with BTF):**
+   - `tracepoint/syscalls/sys_enter_execve`: captures `pid`, `uid`, `comm`, `filename`, and `argv[0..4]` synchronously on every `execve()` before short-lived commands (`setsid`, `crontab`, `sysctl`, `iptables`, `nft`, `aws s3 cp`) exit.
+   - `tracepoint/syscalls/sys_enter_connect`: captures outbound IPv4 `connect()` calls (`pid`, `uid`, `comm`, `dst_ip`, `dst_port`) for exact connection direction and `SYN_SENT` scan detection.
+   - Streams fixed-size records over a `1 MiB` BPF ring buffer directly into `hostmon` evaluators (`HOST-09`..`HOST-22`). On macOS, older kernels, or non-root runs, `watchd` logs a notice and continues with `/proc` polling.
+2. **Host egress, process, and file-integrity monitors (`internal/hostmon`):**
+   - Single-pass `/proc` snapshot shared across `HOST-08`, `HOST-09..15`, `HOST-18`, `HOST-19..21`, and `HOST-22` (`3.10x` faster and `2.85x` less heap than separate walks).
+   - Descriptor-based `f.Stat()` file hashing and symlink alerts for MySQL plugins (`HOST-04`), web roots and cron (`HOST-05`), SSH `authorized_keys` and `/etc/passwd` (`HOST-06`), and multi-cloud credential files (`HOST-21`).
+   - `/proc/net/dev` egress spikes (`HOST-01`), `/proc/net/tcp` external connections and socket-to-PID correlation (`HOST-02..03`, `HOST-16..17`), and `/proc/sys/net/ipv4` kernel forwarding diffs (`HOST-22`).
+3. **Streaming log engine and database monitor (`internal/tailer`, `internal/rules`, `internal/dbmon`):**
+   - Rotating file tailer with inode and truncation tracking.
+   - Zero-regex `nginx_access` combined parser (`parseNginxCombined`), zero-alloc `audit_delim` parser (`parseAuditDelim`), lazy `MaskSecret`, and `O(1)` doubly-linked list sliding-window expiry (`windowSet`).
+   - MySQL slow-log and `SHOW GLOBAL STATUS` spike monitor (`DB-01..03`).
+4. **Offline hunting, IOC feed sync, and decoys (`internal/hunt`, `internal/feeds`):**
+   - `watchd hunt`: scans files, `.gz`, and `.zip` archives for primary/context IOCs, correlates IP rotations via Union-Find, detects stolen LLM-gateway keys, and runs adversary-emulation scorecards.
+   - `watchd sync-feeds`: fetches MIT-licensed `ThreatDefence/agentic-attack-detections` feeds (`ipv4.txt`, `user_agents.txt`, `artex-proxy-pool.csv`), validates non-empty HTTPS responses, filters private/loopback IPs, and writes a SHA-256-hashed `rules.d/*.json` bundle.
+   - `watchd gen-decoy`: creates a per-install randomized honey `.env` (`O_EXCL`, never overwrites) and prints matching `canary_keys` to stderr.
+5. **Hot-reloadable rule bundles (`internal/rules/loader.go`):**
+   - Watches `rules.d/*.json` (`mtime` poll and `SIGHUP`) and optional SHA-256-verified `bundle_url`.
+   - Validates JSON and compiles every regex before publishing `CompiledBundle` under `bundleMu`; invalid updates emit `WATCHER-CONFIG-ERR` and keep the last valid bundle active.
 
-On reload (`mtime` poll, remote URL poll, or `SIGHUP`), `LoadAndCompileDir` validates all JSON and compiles every regex before atomically swapping the active `CompiledBundle` pointer. If validation fails, the previous valid bundle remains active and `WATCHER-CONFIG-ERR` is emitted.
+## Self-Defense Heartbeat and Anti-Tamper (`internal/hostmon/selfdefense.go`)
 
-## Alerting Architecture
+`self_defense` detects root-level attempts to silence `watchd`:
 
-`internal/alert` defines a `Sink` interface (`Name() string`, `Send(ctx, Event) error`) implemented using only Go stdlib HTTP/SMTP/crypto primitives:
+- **Dead-man's-switch heartbeat:** When `self_defense.heartbeat_url` (or `-heartbeat-url`) is set, `watchd` sends an immediate startup ping and then ticks every `heartbeat_interval_seconds` (default `60` s, minimum `5` s) with redirects disabled and a `5` s timeout.
+  - `heartbeat_method: "POST"` (default) posts JSON: `{"host","pid","version","ts","uptime_s","alerts_emitted"}`.
+  - `heartbeat_method: "GET"` sends an empty ping for Healthchecks.io / Uptime Kuma / Better Stack push monitors.
+  - Setting `heartbeat_bearer_env` attaches `Authorization: Bearer <token>`, requires `https://` (except `localhost`/`127.0.0.1`), and fails loudly if the env var is unset. Error logs redact the endpoint to `scheme://host`.
+- **Shutdown and config tamper alerts (`WATCHD-TAMPER`):** Unexpected `SIGTERM` shutdowns (`alert_on_shutdown: true`) and runtime edits or deletions of `config.json` or `rules.d/*.json` (`watch_config_integrity: true`) emit `P0` `WATCHD-TAMPER`.
+- **Time-bounded maintenance mode:** Run `sudo touch /run/watchd/maintenance` before planned restarts or rule upgrades. The sentinel auto-expires after `maintenance_max_minutes` (default `60`).
 
-- **Slack / Generic Webhook (`slack`)**
-- **Email (`email`)** — direct SMTP (`net/smtp`) or generic JSON HTTP Email API
-- **SMS (`sms`)** — generic HTTP POST webhook (defaults to `P0` only)
-- **GCP (`gcp`)** — Pub/Sub REST API (with optional GCE metadata token) and Cloud Logging stdout JSON
-- **AWS (`aws`)** — SNS `Publish` signed with pure-Go AWS SigV4
+## Alerting Architecture (`internal/alert`)
+
+`Dispatcher.Emit` defensively clones `Event.Meta` at entry and routes alerts asynchronously across a bounded queue (`queue_size`, default `256`) with 3-attempt exponential backoff:
+
+- **Slack / generic webhook (`slack`)**
+- **Email (`email`)** — direct SMTP or JSON HTTP API
+- **SMS (`sms`)** — HTTP POST webhook
+- **GCP (`gcp`)** — Pub/Sub REST API and Cloud Logging stdout JSON
+- **AWS (`aws`)** — SNS `Publish` with pure-Go SigV4
+- **Ward (`ward`)** — optional JSONL drop-file and/or localhost Bearer webhook
 - **Local JSONL (`alert_log_file`)** — synchronous append-only audit trail
-
-Remote sinks are fed from a bounded channel (`queue_size`, default `256`) with 3-attempt exponential backoff so unreachable endpoints never stall log ingestion.
 
 ## Resource Bounds
 
-- **Memory:** All sliding-window maps enforce `max_window_map_entries` (default `10000`) plus a 60-second background TTL sweeper. The unit test suite includes a 50,000-IP stress test verifying `< 50 MB` heap allocation.
-- **CPU & I/O:** Fast substring pre-filters run before JSON unmarshaling or regex evaluation. The shipped `deploy/watchd.service` constrains the daemon to `MemoryMax=128M`, `CPUQuota=15%`, `Nice=15`, and `IOSchedulingClass=idle`.
+- **Memory:** Sliding-window maps enforce `max_window_map_entries` (default `10000`) plus a 60-second TTL sweeper; measured peak RSS is `17.75 MB` (`deploy/watchd.service` caps at `MemoryMax=128M`).
+- **CPU:** Measured `~0.45%` of one core at `1,000` Nginx req/s (`0.65 s` per `100,000` lines) and `15.20 ms` per `500`-PID `/proc` sweep (`CPUQuota=15%`, `Nice=15`, `IOSchedulingClass=idle`).
