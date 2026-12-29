@@ -24,7 +24,6 @@ var (
 	reBadUA       = regexp.MustCompile(`(?i)(sqlmap|nuclei|nikto|ffuf|gobuster|burp|hydra|masscan|acunetix)`)
 	reProbeDomain = regexp.MustCompile(`(?i)(probe\d+|totallyfake|poc\d+|zzqqxx)`)
 	reNumericHex  = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
-	reAuditDelim  = regexp.MustCompile(`(\d+)\|\|\|([^|]*)\|\|\|[^|]*\|\|\|([^|]*)\|\|\|([^|]*)\|\|\|([^|"\}\s]+)`)
 	reFromEmail   = regexp.MustCompile(`(?i)"from"\s*:\s*\{\s*"email"\s*:\s*"([^"]+)"`)
 	reWebhookURL  = regexp.MustCompile(`(?i)(https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|ngrok\.|webhook\.site|pipedream\.net|requestbin|oast\.|interact\.sh|burpcollaborator)`)
 	reIPv4        = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
@@ -501,8 +500,7 @@ func (e *Engine) ProcessHTTPJSONLine(line string) {
 		return
 	}
 	if strings.Contains(line, "|||") {
-		if m := reAuditDelim.FindStringSubmatch(line); len(m) == 6 {
-			cid, kname, pth, ua, ip := m[1], m[2], m[3], m[4], m[5]
+		if cid, kname, pth, ua, ip, ok := parseAuditDelim(line); ok {
 			e.checkCommonIndicators("http_audit", ip, cid, kname, pth, ua, now)
 		}
 	}
@@ -736,12 +734,11 @@ func (e *Engine) ProcessAuditDelimLine(line string) {
 	if !strings.Contains(line, "|||") {
 		return
 	}
-	m := reAuditDelim.FindStringSubmatch(line)
-	if len(m) != 6 {
+	cid, kname, pth, ua, ip, ok := parseAuditDelim(line)
+	if !ok {
 		return
 	}
 	now := time.Now()
-	cid, kname, pth, ua, ip := m[1], m[2], m[3], m[4], m[5]
 	e.checkCommonIndicators("audit_delim", ip, cid, kname, pth, ua, now)
 
 	// PERSIST-07: Configured campaign / probe patterns
@@ -1080,10 +1077,10 @@ func (e *Engine) ProcessSSHAuthLine(line string) {
 }
 
 func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now time.Time) {
-	maskedKey := alert.MaskSecret(kname)
 	safePath := stripQuery(pth)
 
 	if e.isCanaryKey(kname) {
+		maskedKey := alert.MaskSecret(kname)
 		e.disp.Emit(alert.Event{
 			RuleID:     "CANARY-01",
 			Severity:   "P0",
@@ -1113,6 +1110,7 @@ func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now 
 		})
 	}
 	if e.isPlantedKey(kname) {
+		maskedKey := alert.MaskSecret(kname)
 		e.disp.Emit(alert.Event{
 			RuleID:   "IOC-02",
 			Severity: "P0",
@@ -1122,6 +1120,7 @@ func (e *Engine) checkCommonIndicators(src, ip, cid, kname, pth, ua string, now 
 		})
 	}
 	if e.isLeakedKey(kname) && !e.isAllowlisted(ip) {
+		maskedKey := alert.MaskSecret(kname)
 		e.disp.Emit(alert.Event{
 			RuleID:   "IOC-03",
 			Severity: "P0",
@@ -1244,6 +1243,75 @@ func (e *Engine) trackRateSlice(store map[string][]time.Time, key string, win ti
 	}
 	store[key] = keep
 	return len(keep)
+}
+
+// parseAuditDelim extracts (<digits>|||<key>|||<host>|||<path>|||<ua>|||<ip>) without regex allocation.
+func parseAuditDelim(line string) (cid, kname, pth, ua, ip string, ok bool) {
+	i1 := strings.Index(line, "|||")
+	if i1 <= 0 {
+		return "", "", "", "", "", false
+	}
+	start := i1
+	for start > 0 && line[start-1] >= '0' && line[start-1] <= '9' {
+		start--
+	}
+	if start == i1 {
+		return "", "", "", "", "", false
+	}
+	cid = line[start:i1]
+
+	rest := line[i1+3:]
+	i2 := strings.Index(rest, "|||")
+	if i2 < 0 {
+		return "", "", "", "", "", false
+	}
+	kname = rest[:i2]
+	if strings.IndexByte(kname, '|') >= 0 {
+		return "", "", "", "", "", false
+	}
+
+	rest = rest[i2+3:]
+	i3 := strings.Index(rest, "|||")
+	if i3 < 0 {
+		return "", "", "", "", "", false
+	}
+	if strings.IndexByte(rest[:i3], '|') >= 0 {
+		return "", "", "", "", "", false
+	}
+
+	rest = rest[i3+3:]
+	i4 := strings.Index(rest, "|||")
+	if i4 < 0 {
+		return "", "", "", "", "", false
+	}
+	pth = rest[:i4]
+	if strings.IndexByte(pth, '|') >= 0 {
+		return "", "", "", "", "", false
+	}
+
+	rest = rest[i4+3:]
+	i5 := strings.Index(rest, "|||")
+	if i5 < 0 {
+		return "", "", "", "", "", false
+	}
+	ua = rest[:i5]
+	if strings.IndexByte(ua, '|') >= 0 {
+		return "", "", "", "", "", false
+	}
+
+	rest = rest[i5+3:]
+	end := 0
+	for end < len(rest) {
+		c := rest[end]
+		if c == '|' || c == '"' || c == '}' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			break
+		}
+		end++
+	}
+	if end == 0 {
+		return "", "", "", "", "", false
+	}
+	return cid, kname, pth, ua, rest[:end], true
 }
 
 func extractJSONPart(line string) string {
