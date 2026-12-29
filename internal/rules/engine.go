@@ -32,6 +32,72 @@ var (
 	reSSHFail     = regexp.MustCompile(`(?:Failed password|Invalid user).*?from\s+(\d{1,3}(?:\.\d{1,3}){3})`)
 )
 
+type windowNode struct {
+	key        string
+	ts         time.Time
+	prev, next *windowNode
+}
+
+type windowSet struct {
+	entries map[string]*windowNode
+	head    *windowNode // oldest
+	tail    *windowNode // newest
+}
+
+func newWindowSet() *windowSet {
+	return &windowSet{entries: make(map[string]*windowNode)}
+}
+
+func (w *windowSet) unlink(n *windowNode) {
+	if n.prev != nil {
+		n.prev.next = n.next
+	} else {
+		w.head = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	} else {
+		w.tail = n.prev
+	}
+	n.prev = nil
+	n.next = nil
+}
+
+func (w *windowSet) pushTail(n *windowNode) {
+	n.prev = w.tail
+	n.next = nil
+	if w.tail != nil {
+		w.tail.next = n
+	} else {
+		w.head = n
+	}
+	w.tail = n
+}
+
+func (w *windowSet) prune(cutoff time.Time) {
+	for w.head != nil && w.head.ts.Before(cutoff) {
+		n := w.head
+		w.unlink(n)
+		delete(w.entries, n.key)
+	}
+}
+
+func (w *windowSet) touch(key string, now time.Time) {
+	if n, exists := w.entries[key]; exists {
+		n.ts = now
+		if n != w.tail {
+			w.unlink(n)
+			w.pushTail(n)
+		}
+		return
+	}
+	if len(w.entries) < 2000 {
+		n := &windowNode{key: key, ts: now}
+		w.entries[key] = n
+		w.pushTail(n)
+	}
+}
+
 type Engine struct {
 	cfg              *config.Config
 	disp             *alert.Dispatcher
@@ -58,20 +124,20 @@ type Engine struct {
 	linesScanned atomic.Int64
 
 	mu             sync.Mutex
-	slash24Seen    map[string]map[string]time.Time // prefix -> ip -> ts
-	ipBindAccts    map[string]map[string]time.Time // ip -> acct -> ts
-	sprayAccts     map[string]map[string]time.Time // ip -> cid -> ts
-	mailSendAccts  map[string]map[string]time.Time // ip -> cid -> ts
-	logOffsets     map[string]map[string]time.Time // ip/key -> offset -> ts (5m)
-	logRate        map[string][]time.Time          // ip/key -> timestamps (1m)
-	smtpAccts      map[string]map[string]time.Time // ip -> cid -> ts
-	smtpAuthFails  map[string][]time.Time          // ip -> timestamps (5m)
-	smtpAuthUsers  map[string]map[string]time.Time // ip -> user -> ts (1h)
-	sshAuthFails   map[string][]time.Time          // ip -> timestamps (5m)
-	twoFAAccts     map[string]map[string]time.Time // ip -> cid -> ts
-	keyNameAccts   map[string]map[string]time.Time // keyname -> cid -> ts
-	keyUpdTimes    map[string][]time.Time          // cid -> timestamps
-	nginxUserFails map[string][]time.Time          // user_id -> timestamps (5m)
+	slash24Seen    map[string]*windowSet // prefix -> ip -> ts
+	ipBindAccts    map[string]*windowSet // ip -> acct -> ts
+	sprayAccts     map[string]*windowSet // ip -> cid -> ts
+	mailSendAccts  map[string]*windowSet // ip -> cid -> ts
+	logOffsets     map[string]*windowSet // ip/key -> offset -> ts (5m)
+	logRate        map[string][]time.Time
+	smtpAccts      map[string]*windowSet // ip -> cid -> ts
+	smtpAuthFails  map[string][]time.Time
+	smtpAuthUsers  map[string]*windowSet // ip -> user -> ts (1h)
+	sshAuthFails   map[string][]time.Time
+	twoFAAccts     map[string]*windowSet // ip -> cid -> ts
+	keyNameAccts   map[string]*windowSet // keyname -> cid -> ts
+	keyUpdTimes    map[string][]time.Time
+	nginxUserFails map[string][]time.Time // user_id -> timestamps (5m)
 }
 
 func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
@@ -95,18 +161,18 @@ func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
 		maxMapSize:     maxCap,
 		localBundle:    EmptyBundle(),
 		remoteBundle:   EmptyBundle(),
-		slash24Seen:    make(map[string]map[string]time.Time),
-		ipBindAccts:    make(map[string]map[string]time.Time),
-		sprayAccts:     make(map[string]map[string]time.Time),
-		mailSendAccts:  make(map[string]map[string]time.Time),
-		logOffsets:     make(map[string]map[string]time.Time),
+		slash24Seen:    make(map[string]*windowSet),
+		ipBindAccts:    make(map[string]*windowSet),
+		sprayAccts:     make(map[string]*windowSet),
+		mailSendAccts:  make(map[string]*windowSet),
+		logOffsets:     make(map[string]*windowSet),
 		logRate:        make(map[string][]time.Time),
-		smtpAccts:      make(map[string]map[string]time.Time),
+		smtpAccts:      make(map[string]*windowSet),
 		smtpAuthFails:  make(map[string][]time.Time),
-		smtpAuthUsers:  make(map[string]map[string]time.Time),
+		smtpAuthUsers:  make(map[string]*windowSet),
 		sshAuthFails:   make(map[string][]time.Time),
-		twoFAAccts:     make(map[string]map[string]time.Time),
-		keyNameAccts:   make(map[string]map[string]time.Time),
+		twoFAAccts:     make(map[string]*windowSet),
+		keyNameAccts:   make(map[string]*windowSet),
 		keyUpdTimes:    make(map[string][]time.Time),
 		nginxUserFails: make(map[string][]time.Time),
 	}
@@ -275,14 +341,10 @@ func (e *Engine) WindowMapSizes() int {
 		len(e.keyUpdTimes) + len(e.nginxUserFails)
 }
 
-func pruneOuterMap(store map[string]map[string]time.Time, cutoff time.Time) {
-	for outer, inner := range store {
-		for k, t := range inner {
-			if t.Before(cutoff) {
-				delete(inner, k)
-			}
-		}
-		if len(inner) == 0 {
+func pruneOuterMap(store map[string]*windowSet, cutoff time.Time) {
+	for outer, ws := range store {
+		ws.prune(cutoff)
+		if len(ws.entries) == 0 {
 			delete(store, outer)
 		}
 	}
@@ -1174,10 +1236,10 @@ func (e *Engine) trackSlash24(ip string, now time.Time) {
 	}
 }
 
-func (e *Engine) trackWindowMap(store map[string]map[string]time.Time, outer, inner string, win time.Duration, now time.Time) int {
+func (e *Engine) trackWindowMap(store map[string]*windowSet, outer, inner string, win time.Duration, now time.Time) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	m, ok := store[outer]
+	ws, ok := store[outer]
 	if !ok {
 		if len(store) >= e.maxMapSize {
 			cutoff := now.Add(-win)
@@ -1196,19 +1258,12 @@ func (e *Engine) trackWindowMap(store map[string]map[string]time.Time, outer, in
 				}
 			}
 		}
-		m = make(map[string]time.Time)
-		store[outer] = m
+		ws = newWindowSet()
+		store[outer] = ws
 	}
-	cutoff := now.Add(-win)
-	for k, t := range m {
-		if t.Before(cutoff) {
-			delete(m, k)
-		}
-	}
-	if len(m) < 2000 || m[inner] != (time.Time{}) {
-		m[inner] = now
-	}
-	return len(m)
+	ws.prune(now.Add(-win))
+	ws.touch(inner, now)
+	return len(ws.entries)
 }
 
 func (e *Engine) trackRateSlice(store map[string][]time.Time, key string, win time.Duration, now time.Time) int {

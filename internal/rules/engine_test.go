@@ -413,3 +413,36 @@ func TestJSONObjectHeadersBundleMergeAndMissingRulesDir(t *testing.T) {
 		t.Fatalf("expected error for nonexistent rules_dir")
 	}
 }
+
+func TestWindowSetParityExpiryRefreshAndCompaction(t *testing.T) {
+	eng, _ := newTestEngine(t)
+	base := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+
+	// Insert 3 keys at t=0
+	for i := 0; i < 3; i++ {
+		eng.trackWindowMap(eng.sprayAccts, "ip1", fmt.Sprintf("k%d", i), 10*time.Minute, base)
+	}
+	// Refresh k0 at t=6m so it survives t=11m while k1 and k2 expire
+	cnt := eng.trackWindowMap(eng.sprayAccts, "ip1", "k0", 10*time.Minute, base.Add(6*time.Minute))
+	if cnt != 3 {
+		t.Fatalf("expected 3 active keys at t=6m, got %d", cnt)
+	}
+	cnt = eng.trackWindowMap(eng.sprayAccts, "ip1", "k3", 10*time.Minute, base.Add(11*time.Minute))
+	if cnt != 2 {
+		t.Fatalf("expected 2 active keys (k0, k3) after k1/k2 expiry, got %d", cnt)
+	}
+
+	// Repeated refreshes of one key must compact queue and keep exact count=1
+	for i := 0; i < 500; i++ {
+		cnt = eng.trackWindowMap(eng.sprayAccts, "hot", "same", 10*time.Minute, base.Add(time.Duration(i)*time.Second))
+		if cnt != 1 {
+			t.Fatalf("expected count=1 on refresh %d, got %d", i, cnt)
+		}
+	}
+	eng.mu.Lock()
+	nodeCount := len(eng.sprayAccts["hot"].entries)
+	eng.mu.Unlock()
+	if nodeCount != 1 {
+		t.Fatalf("expected 1 tracked node, got %d", nodeCount)
+	}
+}
