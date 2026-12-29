@@ -17,17 +17,16 @@ import (
 const maxSeenEntries = 10000
 
 type Event struct {
-	Timestamp  string            `json:"timestamp"`
-	Host       string            `json:"host"`
-	RuleID     string            `json:"rule_id"`
-	Severity   string            `json:"severity"` // P0, P1, P2
-	Verdict    string            `json:"verdict"`  // CONFIRMED_HOSTILE, SUSPICIOUS_VERIFY, INFO
-	Confidence int               `json:"confidence"`
-	ActionHint string            `json:"action_hint,omitempty"`
-	Title      string            `json:"title"`
-	Details    string            `json:"details"`
-	DedupKey   string            `json:"-"`
-	Meta       map[string]string `json:"meta,omitempty"`
+	Timestamp  string `json:"timestamp"`
+	Host       string `json:"host"`
+	RuleID     string `json:"rule_id"`
+	Severity   string `json:"severity"` // P0, P1, P2
+	Verdict    string `json:"verdict"`  // CONFIRMED_HOSTILE, SUSPICIOUS_VERIFY, INFO
+	Confidence int    `json:"confidence"`
+	ActionHint string `json:"action_hint,omitempty"`
+	Title      string `json:"title"`
+	Details    string `json:"details"`
+	DedupKey   string `json:"-"`
 }
 
 // MaskSecret returns a non-reversible fingerprint for secrets/keys so alerts stay correlatable without leaking values.
@@ -63,7 +62,6 @@ type Dispatcher struct {
 	total    atomic.Int64
 	dropped  atomic.Int64
 	failed   atomic.Int64
-	Total    int
 }
 
 func NewDispatcher(cfg config.AlertConfig, hostname string) (*Dispatcher, error) {
@@ -212,7 +210,6 @@ func (d *Dispatcher) Emit(ev Event) {
 		}
 		d.seen[key] = seenEntry{at: now, minRank: rank}
 	}
-	d.Total++
 	d.total.Add(1)
 	b, _ := json.Marshal(ev)
 	if !d.cfg.Silent {

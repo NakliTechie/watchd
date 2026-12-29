@@ -86,7 +86,7 @@ func TestTailFollowsAppendsTruncationAndRotation(t *testing.T) {
 	// Give Tail a moment to open and seek to EOF
 	time.Sleep(350 * time.Millisecond)
 
-	// 1. Append new line
+	// Append new line
 	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestTailFollowsAppendsTruncationAndRotation(t *testing.T) {
 	_ = f.Close()
 	waitForCount(1)
 
-	// 2. Rotate (rename + create new inode)
+	// Rotate (rename + create new inode)
 	if err := os.Rename(logPath, filepath.Join(dir, "app.log.1")); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestTailFollowsAppendsTruncationAndRotation(t *testing.T) {
 	}
 	waitForCount(2)
 
-	// 3. Truncate in place
+	// Truncate in place
 	if err := os.WriteFile(logPath, []byte("a\n"), 0644); err != nil {
 		t.Fatal(err)
 	}

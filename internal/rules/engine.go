@@ -851,8 +851,8 @@ func (e *Engine) processLogsEndpoint(cid, kname, pth, ip string, now time.Time) 
 	}
 
 	if sd, ed := q.Get("startdate"), q.Get("enddate"); sd != "" && ed != "" {
-		t1, err1 := time.Parse("2006-01-02", sd[:minInt(10, len(sd))])
-		t2, err2 := time.Parse("2006-01-02", ed[:minInt(10, len(ed))])
+		t1, err1 := time.Parse("2006-01-02", sd[:min(10, len(sd))])
+		t2, err2 := time.Parse("2006-01-02", ed[:min(10, len(ed))])
 		if err1 == nil && err2 == nil {
 			days := int(t2.Sub(t1).Hours() / 24)
 			if days >= e.cfg.Thresholds.LogsDateSweepDays {
@@ -860,7 +860,7 @@ func (e *Engine) processLogsEndpoint(cid, kname, pth, ip string, now time.Time) 
 					RuleID:   "EGRESS-08",
 					Severity: "P1",
 					Title:    "Wide Historical Log Date Sweep",
-					Details:  fmt.Sprintf("ip=%s cid=%s queried %d-day span (%s to %s)", ip, cid, days, sd[:minInt(10, len(sd))], ed[:minInt(10, len(ed))]),
+					Details:  fmt.Sprintf("ip=%s cid=%s queried %d-day span (%s to %s)", ip, cid, days, sd[:min(10, len(sd))], ed[:min(10, len(ed))]),
 					DedupKey: ip + "|datesweep",
 				})
 			}
@@ -1255,7 +1255,7 @@ func parseHeadersRaw(raw json.RawMessage) map[string]string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return out
 	}
-	// Case 1: JSON object {"X-Forwarded-For": "..."}
+	// JSON object headers {"X-Forwarded-For": "..."}
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err == nil && obj != nil {
 		for k, v := range obj {
@@ -1263,7 +1263,7 @@ func parseHeadersRaw(raw json.RawMessage) map[string]string {
 		}
 		return out
 	}
-	// Case 2: String-encoded JSON headers "{\"X-Forwarded-For\":\"...\"}"
+	// String-encoded JSON headers "{\"X-Forwarded-For\":\"...\"}"
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil && s != "" {
 		if err := json.Unmarshal([]byte(s), &obj); err == nil && obj != nil {
@@ -1335,11 +1335,4 @@ func trunc(s string, n int) string {
 		return s
 	}
 	return s[:n] + "..."
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

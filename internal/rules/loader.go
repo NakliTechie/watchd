@@ -50,8 +50,6 @@ type CompiledRegexRule struct {
 
 // CompiledBundle is an immutable, pre-compiled snapshot swapped atomically on reload.
 type CompiledBundle struct {
-	Version          string
-	LoadedAt         time.Time
 	SourceCount      int
 	RegexRules       []CompiledRegexRule
 	AttackerIPs      map[string]bool
@@ -68,8 +66,6 @@ type CompiledBundle struct {
 
 func EmptyBundle() *CompiledBundle {
 	return &CompiledBundle{
-		Version:       "builtin",
-		LoadedAt:      time.Now().UTC(),
 		AttackerIPs:   map[string]bool{},
 		PlantedKeys:   map[string]bool{},
 		LeakedKeys:    map[string]bool{},
@@ -86,9 +82,6 @@ func MergeBundles(a, b *CompiledBundle) *CompiledBundle {
 	for _, src := range []*CompiledBundle{a, b} {
 		if src == nil {
 			continue
-		}
-		if src.Version != "" && src.Version != "builtin" {
-			out.Version = src.Version
 		}
 		out.SourceCount += src.SourceCount
 		out.RegexRules = append(out.RegexRules, src.RegexRules...)
@@ -203,9 +196,6 @@ func mergeBundleJSON(cb *CompiledBundle, data []byte, src string) error {
 	var rb RuleBundle
 	if err := json.Unmarshal(data, &rb); err != nil {
 		return fmt.Errorf("invalid JSON in %s: %w", src, err)
-	}
-	if rb.Version != "" {
-		cb.Version = rb.Version
 	}
 	for _, r := range rb.RegexRules {
 		if r.ID == "" || r.Pattern == "" {

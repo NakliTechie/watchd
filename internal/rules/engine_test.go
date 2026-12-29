@@ -100,14 +100,14 @@ func TestSQLiSensitiveDomainOBOAndCampaignIOCs(t *testing.T) {
 func TestEgress08LogsScrapingAndSQLiParams(t *testing.T) {
 	eng, disp := newTestEngine(t)
 
-	// 1. Large limit >= 500
+	// Large limit >= 500
 	before := disp.TotalCount()
 	eng.ProcessAuditDelimLine(`2026-12-23T19:00:00Z	audit	30211|||somekey|||host|||/v2/logs?limit=500&offset=0|||Mozilla/5.0|||198.51.100.15`)
 	if disp.TotalCount() <= before {
 		t.Fatalf("expected EGRESS-08 alert for limit=500")
 	}
 
-	// 2. Incrementing pagination (>= 5 distinct non-zero offsets in 5m)
+	// Incrementing pagination (>= 5 distinct non-zero offsets in 5m)
 	before = disp.TotalCount()
 	for _, off := range []int{50, 100, 150, 200, 250} {
 		eng.ProcessAuditDelimLine(fmt.Sprintf(`2026-12-23T19:01:00Z	audit	12345|||clientkey|||host|||/v2/logs?limit=50&offset=%d|||Mozilla/5.0|||198.51.100.16`, off))
@@ -116,14 +116,14 @@ func TestEgress08LogsScrapingAndSQLiParams(t *testing.T) {
 		t.Fatalf("expected EGRESS-08 alert for 5 distinct non-zero offsets")
 	}
 
-	// 3. Wide historical date sweep (>= 30 days)
+	// Wide historical date sweep (>= 30 days)
 	before = disp.TotalCount()
 	eng.ProcessAuditDelimLine(`2026-12-23T19:02:00Z	audit	12345|||clientkey|||host|||/v2/logs?startdate=2026-10-01&enddate=2026-12-23&limit=20|||Mozilla/5.0|||198.51.100.17`)
 	if disp.TotalCount() <= before {
 		t.Fatalf("expected EGRESS-08 alert for 83-day date sweep")
 	}
 
-	// 4. SQLi in /logs query parameter
+	// SQLi in /logs query parameter
 	before = disp.TotalCount()
 	eng.ProcessAuditDelimLine(`2026-12-23T19:03:00Z	audit	12345|||clientkey|||host|||/v2/logs?subject=x%27%20OR%20%271%27%3D%271&search=DBMS_PIPE.RECEIVE_MESSAGE(1,5)|||curl/7.88.1|||198.51.100.18`)
 	if disp.TotalCount()-before < 2 {
@@ -334,25 +334,25 @@ func TestCanaryWebhookSMTPSSHAndCloudMetadata(t *testing.T) {
 
 	eng := New(cfg, disp)
 
-	// 1. CANARY-01 -> 100% CONFIRMED_HOSTILE
+	// CANARY-01 -> 100% CONFIRMED_HOSTILE
 	eng.ProcessAuditDelimLine(`2026-12-28T10:00:00Z	audit	30211|||canary_honeypot_do_not_use|||host|||/v1/mail/send|||curl/8.0|||198.51.100.9`)
 
-	// 2. WEBHOOK-01 -> webhook.site redirect
+	// WEBHOOK-01 -> webhook.site redirect
 	eng.ProcessHTTPJSONLine(`2026-12-28T10:01:00Z	api-gateway	{"event":"api_request","client_ip":"198.51.100.57","user_agent":"curl/8.0","path":"/v1/webhooks","method":"POST","headers":"{}","body":"{\"name\":\"relay_hook\",\"url\":\"https://webhook.site/abc123\"}"}`)
 
-	// 3. SMTP-01 (brute force) + SMTP-02 (Tier-0 login)
+	// SMTP-01 (brute force) + SMTP-02 (Tier-0 login)
 	for i := 0; i < 3; i++ {
 		eng.ProcessSMTPLine(`Dec 28 10:02:00 mta1 postfix/smtpd[123]: warning: unknown[203.0.113.55]: SASL LOGIN authentication failed: 535 user=test`)
 	}
 	eng.ProcessSMTPLine(`Dec 28 10:02:05 mta1 postfix/smtpd[124]: client=unknown[203.0.113.77], sasl_method=LOGIN, sasl_username=tier0_acct_alpha`)
 
-	// 4. SSH-01 (spray) + SSH-02 (rogue user / attacker IP login)
+	// SSH-01 (spray) + SSH-02 (rogue user / attacker IP login)
 	for i := 0; i < 3; i++ {
 		eng.ProcessSSHAuthLine(`Dec 28 10:03:00 db1 sshd[99]: Failed password for invalid user admin from 203.0.113.88 port 51234 ssh2`)
 	}
 	eng.ProcessSSHAuthLine(`Dec 28 10:03:10 db1 sshd[100]: Accepted publickey for roguepivot from 198.51.100.6 port 44321 ssh2`)
 
-	// 5. HOST-08 (169.254.169.254 metadata token theft)
+	// HOST-08 (169.254.169.254 metadata token theft)
 	procRoot := filepath.Join(t.TempDir(), "proc")
 	_ = os.MkdirAll(filepath.Join(procRoot, "3333"), 0755)
 	_ = os.WriteFile(filepath.Join(procRoot, "3333", "comm"), []byte("curl\n"), 0644)
@@ -378,7 +378,7 @@ func TestCanaryWebhookSMTPSSHAndCloudMetadata(t *testing.T) {
 	if seen["CANARY-01"].Confidence != 100 || seen["CANARY-01"].Verdict != "CONFIRMED_HOSTILE" {
 		t.Fatalf("expected CANARY-01 CONFIRMED_HOSTILE 100%%, got %+v", seen["CANARY-01"])
 	}
-	// P0-01: raw canary secret must never leak into alert Details
+	// Raw canary secret must never leak into alert Details
 	if strings.Contains(seen["CANARY-01"].Details, "canary_honeypot_do_not_use") {
 		t.Fatalf("canary key secret leaked into alert details: %s", seen["CANARY-01"].Details)
 	}
@@ -387,14 +387,14 @@ func TestCanaryWebhookSMTPSSHAndCloudMetadata(t *testing.T) {
 func TestJSONObjectHeadersBundleMergeAndMissingRulesDir(t *testing.T) {
 	eng, disp := newTestEngine(t)
 
-	// P1-04: JSON object headers (not string-encoded) must be parsed cleanly
+	// JSON object headers (not string-encoded) must be parsed cleanly
 	objLine := `2026-12-29T10:00:00Z	api	{"event":"api_request","client_ip":"198.51.100.42","user_agent":"curl/8.0","path":"/v1/messages","method":"GET","headers":{"X-Forwarded-For":"198.51.100.42, 198.51.100.99, 203.0.113.10"},"body":{"note":"ok"}}`
 	eng.ProcessHTTPJSONLine(objLine)
 	if disp.TotalCount() < 2 {
 		t.Fatalf("expected SPOOF-01 and IOC-01 for JSON object headers, got %d", disp.TotalCount())
 	}
 
-	// P1-02: Local + remote bundles merge instead of overwriting each other
+	// Local and remote bundles merge instead of overwriting each other
 	dir := t.TempDir()
 	localJSON := `{"version":"local-1","regex_rules":[{"id":"LOCAL-01","severity":"P1","title":"Local","log_type":"any","pattern":"LOCAL_MARK"}]}`
 	_ = os.WriteFile(filepath.Join(dir, "local.json"), []byte(localJSON), 0644)
@@ -408,7 +408,7 @@ func TestJSONObjectHeadersBundleMergeAndMissingRulesDir(t *testing.T) {
 		t.Fatalf("expected merged local rule + remote attacker IP")
 	}
 
-	// P1-03: Missing explicitly configured rules_dir must return an error
+	// Missing explicitly configured rules_dir must return an error
 	if _, err := LoadAndCompileDir(filepath.Join(t.TempDir(), "does-not-exist")); err == nil {
 		t.Fatalf("expected error for nonexistent rules_dir")
 	}

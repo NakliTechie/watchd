@@ -300,7 +300,6 @@ func cmdScan(args []string) {
 	cfg.Alert.Silent = false
 	if !*notify {
 		cfg.Alert.AlertLogFile = ""
-		cfg.Alert.SlackWebhookURL = ""
 		cfg.Alert.Sinks = config.AlertSinksCfg{}
 	}
 

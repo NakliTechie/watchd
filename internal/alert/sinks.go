@@ -87,7 +87,7 @@ func verdictBadge(ev Event) string {
 	}
 }
 
-// --- 1. Slack / Generic Webhook Sink ---
+// Slack / Generic Webhook Sink
 
 type SlackSink struct {
 	cfg    config.SlackSinkCfg
@@ -118,7 +118,7 @@ func (s *SlackSink) Send(ctx context.Context, ev Event) error {
 	return doOK(s.client, req)
 }
 
-// --- 2. Email Sink (Direct SMTP or HTTP Email API) ---
+// Email Sink (Direct SMTP or HTTP Email API)
 
 type EmailSink struct {
 	cfg    config.EmailSinkCfg
@@ -182,7 +182,7 @@ func (s *EmailSink) Send(ctx context.Context, ev Event) error {
 	return doOK(s.client, req)
 }
 
-// --- 3. SMS Sink (HTTP POST — P0 emergencies) ---
+// SMS Sink (HTTP POST — P0 emergencies)
 
 type SMSSink struct {
 	cfg    config.SMSSinkCfg
@@ -217,7 +217,7 @@ func (s *SMSSink) Send(ctx context.Context, ev Event) error {
 	return doOK(s.client, req)
 }
 
-// --- 4. GCP Sink (Pub/Sub via GCE Metadata Token + Cloud Logging JSON) ---
+// GCP Sink (Pub/Sub via GCE Metadata Token + Cloud Logging JSON)
 
 type GCPSink struct {
 	cfg    config.GCPSinkCfg
@@ -295,7 +295,7 @@ func (s *GCPSink) fetchGCEMetadataToken(ctx context.Context) (string, error) {
 	return tok.AccessToken, nil
 }
 
-// --- 5. AWS SNS Sink (Pure Go Stdlib SigV4) ---
+// AWS SNS Sink (Pure Go Stdlib SigV4)
 
 type AWSSink struct {
 	cfg    config.AWSSinkCfg
