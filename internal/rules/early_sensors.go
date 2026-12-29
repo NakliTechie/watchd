@@ -17,6 +17,7 @@ var (
 	reForgottenPath = regexp.MustCompile(`(?i)/(?:provision|legacy|internal|admin|setup|debug|v0|migrate)(?:/|\?|$)`)
 	reBase64Token   = regexp.MustCompile(`[A-Za-z0-9+/]{16,}={0,2}`)
 	reUserIDParam   = regexp.MustCompile(`(?i)(?:user_id|userid|username|account_id|login)=([^&\s]+)`)
+	reAIConfigProbe = regexp.MustCompile(`(?i)/(?:\.claude/(?:\.credentials\.json|settings(?:\.local)?\.json)|\.config/claude/\.credentials\.json|\.mcp\.json|\.cursor/(?:mcp\.json|rules/)|\.vscode/mcp\.json|\.gemini/settings\.json)`)
 )
 
 // ProcessNginxAccessLine parses generic Nginx/Apache combined access logs (Stage 1-4 early web-tier sensor).
@@ -108,6 +109,23 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 				Meta:     meta,
 			})
 		}
+	}
+
+	if reAIConfigProbe.MatchString(decodedPath) {
+		sev := "P1"
+		title := fmt.Sprintf("AI assistant credential/MCP config probe from %s on %s (HTTP %s)", ip, rawPath, status)
+		if status == "200" {
+			sev = "P0"
+			title = fmt.Sprintf("AI assistant credential/MCP config EXPOSED (HTTP 200) to %s on %s — rotate tokens", ip, rawPath)
+		}
+		e.disp.Emit(alert.Event{
+			RuleID:   "NGINX-AI-CONFIG-PROBE",
+			Severity: sev,
+			Title:    title,
+			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s ua=%q", ip, method, status, ua),
+			DedupKey: ip + "|aiconf|" + rawPath + "|" + status,
+			Meta:     meta,
+		})
 	}
 
 	if reBadUA.MatchString(ua) {

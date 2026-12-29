@@ -31,6 +31,9 @@ var (
 
 	// HOST-14: edr-any-c2-reverse-socks-client-args (renamed chisel / reverse SOCKS client)
 	reReverseSocksArgs = regexp.MustCompile(` R:[^ \\]+`)
+
+	// HOST-18: ThreatDefence proc_creation_model_server_started (unauthorized local LLM server)
+	reLocalLLMServer = regexp.MustCompile(`(?i)(?:^|[ /\t])(?:ollama\s+serve|llama-server|llamafile|vllm\s+serve|vllm\.entrypoints|text-generation-launcher)(?:\s|$)`)
 )
 
 var (
@@ -199,6 +202,18 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 				break
 			}
 		}
+	}
+
+	// HOST-18: Unauthorized local LLM server started on a web/DB host
+	if m.cfg.WatchLocalLLMServers && reLocalLLMServer.MatchString(cmdline) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-18",
+			Severity: "P1",
+			Title:    "Unauthorized Local LLM Server Started on Host",
+			Details:  fmt.Sprintf("pid=%s comm=%s matched local model server pattern", pid, baseComm),
+			DedupKey: "local-llm|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
 	}
 }
 

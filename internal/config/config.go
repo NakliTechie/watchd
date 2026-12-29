@@ -27,6 +27,17 @@ type Config struct {
 	Thresholds        ThresholdsCfg  `json:"thresholds"`
 	DBMonitor         DBMonitorCfg   `json:"db_monitor"`
 	HostMonitor       HostMonitorCfg `json:"host_monitor"`
+	SelfDefense       SelfDefenseCfg `json:"self_defense"`
+}
+
+type SelfDefenseCfg struct {
+	HeartbeatURL             string `json:"heartbeat_url"`
+	HeartbeatMethod          string `json:"heartbeat_method"` // "POST" (default, JSON payload) or "GET" (ping URL)
+	HeartbeatIntervalSeconds int    `json:"heartbeat_interval_seconds"`
+	HeartbeatBearerEnv       string `json:"heartbeat_bearer_env"`
+	AlertOnShutdown          bool   `json:"alert_on_shutdown"`
+	MaintenanceTokenEnv      string `json:"maintenance_token_env"`
+	WatchConfigIntegrity     bool   `json:"watch_config_integrity"`
 }
 
 type LogInput struct {
@@ -170,6 +181,10 @@ type HostMonitorCfg struct {
 	WatchCloudMetadata     bool     `json:"watch_cloud_metadata"`
 	WatchAgenticProcs      bool     `json:"watch_agentic_procs"`
 	InternalSprayThreshold int      `json:"internal_spray_threshold"`
+	WatchLocalLLMServers   bool     `json:"watch_local_llm_servers"`
+	WatchCloudExfil        bool     `json:"watch_cloud_exfil"`
+	AllowedCloudBuckets    []string `json:"allowed_cloud_buckets"`
+	CloudCredGlobs         []string `json:"cloud_cred_globs"`
 }
 
 var validLogTypes = map[string]bool{
@@ -247,6 +262,33 @@ func Default() *Config {
 			WatchCloudMetadata:     true,
 			WatchAgenticProcs:      true,
 			InternalSprayThreshold: 10,
+			WatchLocalLLMServers:   true,
+			WatchCloudExfil:        true,
+			CloudCredGlobs: []string{
+				"/root/.aws/credentials",
+				"/home/*/.aws/credentials",
+				"/root/.config/gcloud/credentials.db",
+				"/home/*/.config/gcloud/credentials.db",
+				"/root/.config/gcloud/application_default_credentials.json",
+				"/home/*/.config/gcloud/application_default_credentials.json",
+				"/root/.azure/accessTokens.json",
+				"/home/*/.azure/accessTokens.json",
+				"/root/.azure/msal_token_cache.json",
+				"/home/*/.azure/msal_token_cache.json",
+				"/root/.config/rclone/rclone.conf",
+				"/home/*/.config/rclone/rclone.conf",
+				"/root/.s3cfg",
+				"/home/*/.s3cfg",
+				"/root/.mc/config.json",
+				"/home/*/.mc/config.json",
+			},
+		},
+		SelfDefense: SelfDefenseCfg{
+			HeartbeatMethod:          "POST",
+			HeartbeatIntervalSeconds: 60,
+			AlertOnShutdown:          true,
+			MaintenanceTokenEnv:      "WATCHD_MAINTENANCE_TOKEN",
+			WatchConfigIntegrity:     true,
 		},
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/atrium-solutions/watchd/internal/alert"
 	"github.com/atrium-solutions/watchd/internal/config"
 	"github.com/atrium-solutions/watchd/internal/dbmon"
+	"github.com/atrium-solutions/watchd/internal/feeds"
 	"github.com/atrium-solutions/watchd/internal/hostmon"
 	"github.com/atrium-solutions/watchd/internal/hunt"
 	"github.com/atrium-solutions/watchd/internal/rules"
@@ -59,6 +60,10 @@ func main() {
 		cmdScan(os.Args[2:])
 	case "hunt":
 		cmdHunt(os.Args[2:])
+	case "sync-feeds":
+		cmdSyncFeeds(os.Args[2:])
+	case "gen-decoy":
+		cmdGenDecoy(os.Args[2:])
 	case "validate":
 		cmdValidate(os.Args[2:])
 	case "test-alert":
@@ -82,7 +87,9 @@ func printUsage() {
 	fmt.Printf(`watchd v%s — 24x7 silent Linux security watcher
 
 Usage:
-  watchd run        -config <path> [-rules <dir>] [-silent]
+  watchd run        -config <path> [-rules <dir>] [-heartbeat-url <url>] [-silent]
+  watchd sync-feeds -out <rules.d/threatdefence.json> [-base-url <url>]
+  watchd gen-decoy  [-out <path/.env.backup>]
   watchd scan       -file <path> [-stdin] -type <http_json|nginx_access|sql_errorlog|audit_delim|audit_csv|mysql_slow|smtp|ssh_auth> [-config <path>] [-rules <dir>] [-notify]
   watchd hunt       -indicators <json|csv> [-json] [-ward-signals <jsonl>] <path...>
   watchd validate   -config <path> [-rules <dir>]
@@ -137,6 +144,7 @@ func cmdRun(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "Path to JSON config file")
 	rulesDir := fs.String("rules", "", "Optional rules.d directory override")
+	heartbeatURL := fs.String("heartbeat-url", "", "Optional external dead-man's-switch heartbeat URL override")
 	silent := fs.Bool("silent", false, "Suppress stdout alert printing (daemon mode)")
 	_ = fs.Parse(args)
 
@@ -146,6 +154,9 @@ func cmdRun(args []string) {
 	}
 	if *rulesDir != "" {
 		cfg.RulesDir = *rulesDir
+	}
+	if *heartbeatURL != "" {
+		cfg.SelfDefense.HeartbeatURL = *heartbeatURL
 	}
 	if *silent {
 		cfg.Alert.Silent = true
@@ -273,8 +284,34 @@ func cmdRun(args []string) {
 			hm.Run(ctx)
 		}()
 	}
+	if cfg.SelfDefense.HeartbeatURL != "" {
+		hb := hostmon.NewHeartbeatSender(cfg.SelfDefense)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hb.RunLoop(ctx, func() hostmon.HeartbeatPayload {
+				return hostmon.HeartbeatPayload{
+					Host:          cfg.HostName,
+					PID:           myPID,
+					Version:       version,
+					Timestamp:     time.Now().UTC().Format(time.RFC3339),
+					UptimeSeconds: int64(time.Since(startedAt).Seconds()),
+					AlertsEmitted: disp.TotalCount(),
+				}
+			})
+		}()
+	}
+	if cfg.SelfDefense.WatchConfigIntegrity && (*cfgPath != "" || cfg.RulesDir != "") {
+		cw := hostmon.NewConfigIntegrityWatcher(cfg.SelfDefense, *cfgPath, cfg.RulesDir, disp)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cw.Run(ctx, 30*time.Second)
+		}()
+	}
 
 	<-ctx.Done()
+	hostmon.EmitShutdownTamper(cfg.SelfDefense, disp, "signal")
 	wg.Wait()
 	disp.Close()
 }
@@ -510,5 +547,52 @@ func routeHandler(logType string, eng *rules.Engine, dbm *dbmon.Monitor) func(st
 		return eng.ProcessSSHAuthLine
 	default:
 		return eng.ProcessHTTPJSONLine
+	}
+}
+
+func cmdSyncFeeds(args []string) {
+	fs := flag.NewFlagSet("sync-feeds", flag.ExitOnError)
+	outPath := fs.String("out", "", "Output path for generated rules.d JSON bundle")
+	baseURL := fs.String("base-url", feeds.DefaultThreatDefenceBaseURL, "Base URL for ThreatDefence/agentic-attack-detections")
+	_ = fs.Parse(args)
+
+	if *outPath == "" {
+		fmt.Fprintln(os.Stderr, "sync-feeds requires -out <path/to/threatdefence.json>")
+		os.Exit(1)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	res, err := feeds.SyncThreatDefence(ctx, *baseURL)
+	if err != nil {
+		log.Fatalf("sync-feeds failed: %v", err)
+	}
+	if err := writeFileAtomic(*outPath, res.BundleBytes, 0640); err != nil {
+		log.Fatalf("sync-feeds write failed: %v", err)
+	}
+	fmt.Printf("sync-feeds: wrote %s (ips=%d, uas=%d, rules=%d, sha256=%s)\n",
+		*outPath, res.IPCount, res.UACount, len(res.Bundle.RegexRules), res.BundleSHA)
+}
+
+func cmdGenDecoy(args []string) {
+	fs := flag.NewFlagSet("gen-decoy", flag.ExitOnError)
+	outPath := fs.String("out", "", "Optional output path for randomized honey .env file")
+	_ = fs.Parse(args)
+
+	decoy, err := feeds.GenerateDecoyEnv()
+	if err != nil {
+		log.Fatalf("gen-decoy failed: %v", err)
+	}
+	if *outPath != "" {
+		if err := writeFileAtomic(*outPath, []byte(decoy.EnvContent), 0640); err != nil {
+			log.Fatalf("gen-decoy write failed: %v", err)
+		}
+		fmt.Printf("gen-decoy: wrote %s\n", *outPath)
+	} else {
+		fmt.Print(decoy.EnvContent)
+	}
+	fmt.Printf("Add these canary_keys to watchd config iocs.canary_keys:\n")
+	for _, k := range decoy.CanaryKeys {
+		fmt.Printf("  %q\n", k)
 	}
 }

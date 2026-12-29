@@ -105,6 +105,10 @@ func (m *Monitor) runIntegrityChecks() {
 		m.ScanAgenticProcs("/proc")
 		m.ScanProcSocketAnomalies("/proc", time.Now())
 	}
+	if m.cfg.WatchCloudExfil {
+		m.ScanCloudExfilProcs("/proc")
+		m.ScanCloudCredFiles(m.cfg.CloudCredGlobs)
+	}
 }
 
 func (m *Monitor) pollNetDev(now time.Time) {

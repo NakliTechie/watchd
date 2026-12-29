@@ -20,19 +20,21 @@ var (
 )
 
 type IntegrityState struct {
-	initialized bool
-	pluginHash  map[string]string
-	webCronHash map[string]string
-	sshHash     map[string]string
-	passwdUsers map[string]string // user -> full passwd line
+	initialized   bool
+	pluginHash    map[string]string
+	webCronHash   map[string]string
+	sshHash       map[string]string
+	cloudCredHash map[string]string
+	passwdUsers   map[string]string // user -> full passwd line
 }
 
 func newIntegrityState() *IntegrityState {
 	return &IntegrityState{
-		pluginHash:  make(map[string]string),
-		webCronHash: make(map[string]string),
-		sshHash:     make(map[string]string),
-		passwdUsers: make(map[string]string),
+		pluginHash:    make(map[string]string),
+		webCronHash:   make(map[string]string),
+		sshHash:       make(map[string]string),
+		cloudCredHash: make(map[string]string),
+		passwdUsers:   make(map[string]string),
 	}
 }
 

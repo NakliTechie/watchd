@@ -35,7 +35,11 @@ func TestNginxAccessAndSQLErrorLogSensors(t *testing.T) {
 		eng.ProcessNginxAccessLine(`198.51.100.88 - - [29/Dec/2026:10:03:00 +0000] "POST /v1/login?user_id=victim42 HTTP/1.1" 401 64 "-" "Mozilla/5.0"`)
 	}
 
-	if disp.TotalCount() < 4 {
-		t.Fatalf("expected >= 4 alerts (IOC IP, base64 SQLi, SQL foothold, user_id brute force), got %d", disp.TotalCount())
+	// AI assistant credential/MCP config probe (404 + 200 exposure)
+	eng.ProcessNginxAccessLine(`198.51.100.77 - - [29/Dec/2026:10:04:00 +0000] "GET /.claude/.credentials.json HTTP/1.1" 200 512 "-" "Mozilla/5.0"`)
+	eng.ProcessNginxAccessLine(`198.51.100.77 - - [29/Dec/2026:10:04:05 +0000] "GET /.mcp.json HTTP/1.1" 404 128 "-" "Mozilla/5.0"`)
+
+	if disp.TotalCount() < 6 {
+		t.Fatalf("expected >= 6 alerts (IOC IP, base64 SQLi, SQL foothold, user_id brute force, 2 AI config probes), got %d", disp.TotalCount())
 	}
 }
