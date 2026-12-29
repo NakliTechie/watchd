@@ -14,8 +14,9 @@ import (
 )
 
 var (
-	reRogueUDF    = regexp.MustCompile(`(?i)(udf_sys_exec|sys_exec|sys_eval|lib_mysqludf|raptor_udf)`)
-	reWebShellExt = regexp.MustCompile(`(?i)\.(php|phtml|jsp|jspx|sh)$`)
+	reRogueUDF      = regexp.MustCompile(`(?i)(udf_sys_exec|sys_exec|sys_eval|lib_mysqludf|raptor_udf)`)
+	reWebShellExt   = regexp.MustCompile(`(?i)\.(php|phtml|jsp|jspx|sh)$`)
+	reArtexKeyTag   = regexp.MustCompile(`(ARTX[0-9]+-[0-9]{10}|artex-tunnel-[0-9]+)`)
 )
 
 type IntegrityState struct {
@@ -198,12 +199,12 @@ func (m *Monitor) ScanSSHAndPasswd(sshGlobs []string, passwdPath string) {
 			h := hex.EncodeToString(sum[:])
 			nextSSH[full] = h
 
-			if m.matchesRogueSSH(data) {
+			if m.matchesRogueSSH(data) || reArtexKeyTag.Match(data) {
 				m.disp.Emit(alert.Event{
 					RuleID:   "HOST-06",
 					Severity: "P0",
 					Title:    "Rogue SSH Key Present in authorized_keys",
-					Details:  fmt.Sprintf("path=%s matched configured rogue_ssh_patterns", full),
+					Details:  fmt.Sprintf("path=%s matched rogue_ssh_patterns or ARTEX key tag", full),
 					DedupKey: full + "|rogue",
 				})
 			} else if !first {

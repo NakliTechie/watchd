@@ -165,9 +165,11 @@ type HostMonitorCfg struct {
 	PasswdPath            string   `json:"passwd_path"`
 	RogueSSHPatterns      []string `json:"rogue_ssh_patterns"`
 	RogueFilePatterns     []string `json:"rogue_file_patterns"`
-	WatchMemoryScraping   bool     `json:"watch_memory_scraping"`
-	ProtectedProcs        []string `json:"protected_procs"`
-	WatchCloudMetadata    bool     `json:"watch_cloud_metadata"`
+	WatchMemoryScraping    bool     `json:"watch_memory_scraping"`
+	ProtectedProcs         []string `json:"protected_procs"`
+	WatchCloudMetadata     bool     `json:"watch_cloud_metadata"`
+	WatchAgenticProcs      bool     `json:"watch_agentic_procs"`
+	InternalSprayThreshold int      `json:"internal_spray_threshold"`
 }
 
 var validLogTypes = map[string]bool{
@@ -240,9 +242,11 @@ func Default() *Config {
 			WatchSSHAndPasswd:     true,
 			SSHKeyGlobs:           []string{"/root/.ssh/authorized_keys", "/home/*/.ssh/authorized_keys"},
 			PasswdPath:            "/etc/passwd",
-			WatchMemoryScraping:   true,
-			ProtectedProcs:        []string{"mysqld", "postgres", "vault"},
-			WatchCloudMetadata:    true,
+			WatchMemoryScraping:    true,
+			ProtectedProcs:         []string{"mysqld", "postgres", "vault"},
+			WatchCloudMetadata:     true,
+			WatchAgenticProcs:      true,
+			InternalSprayThreshold: 10,
 		},
 	}
 }

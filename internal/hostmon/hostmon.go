@@ -24,8 +24,9 @@ type Monitor struct {
 	lastTxBytes   uint64
 	lastPoll      time.Time
 	txMBHistory   []float64
-	seenExtRecent map[string]time.Time
-	integ         *IntegrityState
+	seenExtRecent        map[string]time.Time
+	internalAdminTargets map[string]map[string]time.Time
+	integ                *IntegrityState
 	rogueSSHRe    []*regexp.Regexp
 	rogueFileRe   []*regexp.Regexp
 }
@@ -39,8 +40,9 @@ func New(cfg config.HostMonitorCfg, allowedExtIPs []string, disp *alert.Dispatch
 		cfg:           cfg,
 		allowedExt:    allow,
 		disp:          disp,
-		seenExtRecent: make(map[string]time.Time),
-		integ:         newIntegrityState(),
+		seenExtRecent:        make(map[string]time.Time),
+		internalAdminTargets: make(map[string]map[string]time.Time),
+		integ:                newIntegrityState(),
 	}
 	for _, p := range cfg.RogueSSHPatterns {
 		if re, err := regexp.Compile(p); err == nil {
@@ -98,6 +100,10 @@ func (m *Monitor) runIntegrityChecks() {
 	}
 	if m.cfg.WatchCloudMetadata {
 		m.ScanCloudMetadataTheft("/proc")
+	}
+	if m.cfg.WatchAgenticProcs {
+		m.ScanAgenticProcs("/proc")
+		m.ScanProcSocketAnomalies("/proc", time.Now())
 	}
 }
 
