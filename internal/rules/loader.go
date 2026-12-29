@@ -1,0 +1,253 @@
+package rules
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+// RegexRuleDef defines a hot-reloadable external regex rule in rules.d/*.json.
+type RegexRuleDef struct {
+	ID       string `json:"id"`
+	Severity string `json:"severity"` // P0, P1, P2
+	Title    string `json:"title"`
+	LogType  string `json:"log_type"` // "http_json", "audit_delim", "audit_csv", "smtp", "ssh_auth", "any"
+	Pattern  string `json:"pattern"`
+}
+
+// RuleBundle is the JSON schema for rules.d/*.json and remote HTTPS/GCS/S3 bundles.
+type RuleBundle struct {
+	Version          string         `json:"version"`
+	RegexRules       []RegexRuleDef `json:"regex_rules"`
+	AttackerIPs      []string       `json:"attacker_ips"`
+	PlantedKeys      []string       `json:"planted_keys"`
+	LeakedKeys       []string       `json:"leaked_internal_keys"`
+	CanaryKeys       []string       `json:"canary_keys"`
+	Tier0Accounts    []string       `json:"tier0_accounts"`
+	SensitiveDomains []string       `json:"sensitive_domains"`
+	CampaignPatterns []string       `json:"campaign_patterns"`
+	RogueUsers       []string       `json:"rogue_users"`
+	AllowlistIPs     []string       `json:"allowlist_ips"`
+	AllowlistCIDRs   []string       `json:"allowlist_cidrs"`
+}
+
+type CompiledRegexRule struct {
+	Def RegexRuleDef
+	Re  *regexp.Regexp
+}
+
+// CompiledBundle is an immutable, pre-compiled snapshot swapped atomically on reload.
+type CompiledBundle struct {
+	Version          string
+	LoadedAt         time.Time
+	SourceCount      int
+	RegexRules       []CompiledRegexRule
+	AttackerIPs      map[string]bool
+	PlantedKeys      map[string]bool
+	LeakedKeys       map[string]bool
+	CanaryKeys       map[string]bool
+	Tier0Accounts    map[string]bool
+	SensitiveDomains []string
+	CampaignPatterns []*regexp.Regexp
+	RogueUsers       map[string]bool
+	AllowIPs         map[string]bool
+	AllowCIDRs       []*net.IPNet
+}
+
+func EmptyBundle() *CompiledBundle {
+	return &CompiledBundle{
+		Version:       "builtin",
+		LoadedAt:      time.Now().UTC(),
+		AttackerIPs:   map[string]bool{},
+		PlantedKeys:   map[string]bool{},
+		LeakedKeys:    map[string]bool{},
+		CanaryKeys:    map[string]bool{},
+		Tier0Accounts: map[string]bool{},
+		RogueUsers:    map[string]bool{},
+		AllowIPs:      map[string]bool{},
+	}
+}
+
+// LoadAndCompileDir validates and compiles all *.json files in dir.
+// If ANY file has invalid JSON or an invalid regex, an error is returned and nothing is swapped.
+func LoadAndCompileDir(dir string) (*CompiledBundle, error) {
+	cb := EmptyBundle()
+	if dir == "" {
+		return cb, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cb, nil
+		}
+		return nil, err
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	sort.Strings(files)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", f, err)
+		}
+		if err := mergeBundleJSON(cb, b, f); err != nil {
+			return nil, err
+		}
+		cb.SourceCount++
+	}
+	return cb, nil
+}
+
+// FetchAndCompileURL downloads an HTTPS/GCS/S3 JSON bundle, verifies optional SHA-256, and compiles it.
+func FetchAndCompileURL(ctx context.Context, rawURL, expectedSHA256 string) (*CompiledBundle, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	c := &http.Client{Timeout: 10 * time.Second}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("bundle fetch HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	if expectedSHA256 != "" {
+		sum := sha256.Sum256(data)
+		got := hex.EncodeToString(sum[:])
+		if !strings.EqualFold(got, strings.TrimSpace(expectedSHA256)) {
+			return nil, fmt.Errorf("bundle sha256 mismatch: got %s want %s", got, expectedSHA256)
+		}
+	}
+	cb := EmptyBundle()
+	if err := mergeBundleJSON(cb, data, rawURL); err != nil {
+		return nil, err
+	}
+	cb.SourceCount = 1
+	return cb, nil
+}
+
+func mergeBundleJSON(cb *CompiledBundle, data []byte, src string) error {
+	var rb RuleBundle
+	if err := json.Unmarshal(data, &rb); err != nil {
+		return fmt.Errorf("invalid JSON in %s: %w", src, err)
+	}
+	if rb.Version != "" {
+		cb.Version = rb.Version
+	}
+	for _, r := range rb.RegexRules {
+		if r.ID == "" || r.Pattern == "" {
+			return fmt.Errorf("rule in %s missing id or pattern", src)
+		}
+		if r.Severity == "" {
+			r.Severity = "P1"
+		}
+		if r.LogType == "" {
+			r.LogType = "any"
+		}
+		re, err := regexp.Compile(r.Pattern)
+		if err != nil {
+			return fmt.Errorf("invalid regex in %s rule %s: %w", src, r.ID, err)
+		}
+		cb.RegexRules = append(cb.RegexRules, CompiledRegexRule{Def: r, Re: re})
+	}
+	for _, ip := range rb.AttackerIPs {
+		if s := strings.TrimSpace(ip); s != "" {
+			cb.AttackerIPs[s] = true
+		}
+	}
+	for _, k := range rb.PlantedKeys {
+		if s := strings.TrimSpace(k); s != "" {
+			cb.PlantedKeys[s] = true
+		}
+	}
+	for _, k := range rb.LeakedKeys {
+		if s := strings.TrimSpace(k); s != "" {
+			cb.LeakedKeys[s] = true
+		}
+	}
+	for _, k := range rb.CanaryKeys {
+		if s := strings.TrimSpace(k); s != "" {
+			cb.CanaryKeys[s] = true
+		}
+	}
+	for _, a := range rb.Tier0Accounts {
+		if s := strings.TrimSpace(a); s != "" {
+			cb.Tier0Accounts[s] = true
+		}
+	}
+	for _, d := range rb.SensitiveDomains {
+		if s := strings.ToLower(strings.TrimSpace(d)); s != "" {
+			cb.SensitiveDomains = append(cb.SensitiveDomains, s)
+		}
+	}
+	for _, p := range rb.CampaignPatterns {
+		if s := strings.TrimSpace(p); s != "" {
+			re, err := regexp.Compile(s)
+			if err != nil {
+				return fmt.Errorf("invalid campaign pattern %q in %s: %w", s, src, err)
+			}
+			cb.CampaignPatterns = append(cb.CampaignPatterns, re)
+		}
+	}
+	for _, u := range rb.RogueUsers {
+		if s := strings.ToLower(strings.TrimSpace(u)); s != "" {
+			cb.RogueUsers[s] = true
+		}
+	}
+	for _, ip := range rb.AllowlistIPs {
+		if s := strings.TrimSpace(ip); s != "" {
+			cb.AllowIPs[s] = true
+		}
+	}
+	for _, cidr := range rb.AllowlistCIDRs {
+		_, ipnet, err := net.ParseCIDR(strings.TrimSpace(cidr))
+		if err != nil {
+			return fmt.Errorf("invalid CIDR %q in %s: %w", cidr, src, err)
+		}
+		cb.AllowCIDRs = append(cb.AllowCIDRs, ipnet)
+	}
+	return nil
+}
+
+// dirFingerprint returns a quick string of filename+mtime+size for all *.json in dir.
+func dirFingerprint(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			parts = append(parts, fmt.Sprintf("%s:%d:%d", e.Name(), info.ModTime().UnixNano(), info.Size()))
+		}
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "|")
+}

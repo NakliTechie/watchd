@@ -1,0 +1,277 @@
+package config
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"strings"
+)
+
+type Config struct {
+	HostName          string         `json:"hostname"`
+	PIDFile           string         `json:"pid_file"`
+	StatusFile        string         `json:"status_file"`
+	RulesDir          string         `json:"rules_dir"`
+	BundleURL         string         `json:"bundle_url"`
+	BundleSHA256      string         `json:"bundle_sha256"`
+	BundlePollSeconds int            `json:"bundle_poll_seconds"`
+	TrustedLBIPs      []string       `json:"trusted_lb_ips"`
+	CheckLBVia        bool           `json:"check_lb_via"`
+	ExpectedViaHeader string         `json:"expected_via_header"`
+	LogInputs         []LogInput     `json:"log_inputs"`
+	Alert             AlertConfig    `json:"alert"`
+	Allowlist         AllowlistCfg   `json:"allowlist"`
+	IOCs              IOCConfig      `json:"iocs"`
+	Thresholds        ThresholdsCfg  `json:"thresholds"`
+	DBMonitor         DBMonitorCfg   `json:"db_monitor"`
+	HostMonitor       HostMonitorCfg `json:"host_monitor"`
+}
+
+type LogInput struct {
+	Path string `json:"path"`
+	Type string `json:"type"` // "http_json", "audit_delim", "audit_csv", "mysql_slow", "smtp", "ssh_auth"
+}
+
+type AlertConfig struct {
+	SlackWebhookURL string              `json:"slack_webhook_url"`
+	AlertLogFile    string              `json:"alert_log_file"`
+	CooldownSeconds int                 `json:"cooldown_seconds"`
+	MinSeverity     string              `json:"min_severity"` // "P0", "P1", "P2"
+	Silent          bool                `json:"silent"`       // suppress stdout in 24x7 daemon mode
+	QueueSize       int                 `json:"queue_size"`
+	Routes          map[string][]string `json:"routes"` // e.g. {"P0":["slack","sms","email","file"]}
+	Sinks           AlertSinksCfg       `json:"sinks"`
+}
+
+type AlertSinksCfg struct {
+	Slack SlackSinkCfg `json:"slack"`
+	Email EmailSinkCfg `json:"email"`
+	SMS   SMSSinkCfg   `json:"sms"`
+	GCP   GCPSinkCfg   `json:"gcp"`
+	AWS   AWSSinkCfg   `json:"aws"`
+}
+
+type SlackSinkCfg struct {
+	WebhookURL string `json:"webhook_url"`
+}
+
+type EmailSinkCfg struct {
+	Mode        string   `json:"mode"` // "smtp" or "http_api"
+	Endpoint    string   `json:"endpoint"`
+	APIKeyEnv   string   `json:"api_key_env"`
+	SMTPHost    string   `json:"smtp_host"`
+	SMTPPort    int      `json:"smtp_port"`
+	SMTPUser    string   `json:"smtp_user"`
+	SMTPPassEnv string   `json:"smtp_pass_env"`
+	From        string   `json:"from"`
+	To          []string `json:"to"`
+}
+
+type SMSSinkCfg struct {
+	Endpoint  string   `json:"endpoint"`
+	APIKeyEnv string   `json:"api_key_env"`
+	To        []string `json:"to"`
+}
+
+type GCPSinkCfg struct {
+	PubSubTopicURL      string `json:"pubsub_topic_url"`
+	UseGCEMetadataToken bool   `json:"use_gce_metadata_token"`
+	CloudLoggingStdout  bool   `json:"cloud_logging_stdout"`
+}
+
+type AWSSinkCfg struct {
+	SNSTopicARN  string `json:"sns_topic_arn"`
+	Region       string `json:"region"`
+	AccessKeyEnv string `json:"access_key_env"`
+	SecretKeyEnv string `json:"secret_key_env"`
+}
+
+type AllowlistCfg struct {
+	IPs            []string `json:"ips"`
+	CIDRs          []string `json:"cidrs"`
+	QAAccounts     []string `json:"qa_accounts"`
+	InternalOffice []string `json:"internal_office_ips"`
+	OutboundExtIPs []string `json:"allowed_outbound_external_ips"`
+}
+
+type IOCConfig struct {
+	AttackerIPsFile  string   `json:"attacker_ips_file"`
+	AttackerIPs      []string `json:"attacker_ips"`
+	PlantedKeys      []string `json:"planted_keys"`
+	LeakedKeys       []string `json:"leaked_internal_keys"`
+	CanaryKeys       []string `json:"canary_keys"`
+	Tier0Accounts    []string `json:"tier0_accounts"`
+	SensitiveDomains []string `json:"sensitive_domains"`
+	CampaignPatterns []string `json:"campaign_patterns"`
+	RogueUsers       []string `json:"rogue_users"`
+}
+
+type ThresholdsCfg struct {
+	Slash24BurstIPsPerMin     int `json:"slash24_burst_ips_per_min"`
+	IPBindAccountsPer24h      int `json:"ipbind_accounts_per_24h"`
+	SprayAccountsPer10m       int `json:"spray_accounts_per_10m"`
+	MailSendAccountsPer1h     int `json:"mail_send_accounts_per_1h"`
+	SMTPViewsAccountsPer1h    int `json:"smtp_views_accounts_per_1h"`
+	TwoFAAccountsPer1h        int `json:"twofa_accounts_per_1h"`
+	APIKeyUpdatePerMin        int `json:"apikey_update_per_min"`
+	SameKeyNameAccountsPer24h int `json:"same_key_name_accounts_per_24h"`
+	LogsLimitAlert            int `json:"logs_limit_alert"`
+	LogsOffsetsPer5m          int `json:"logs_offsets_per_5m"`
+	LogsCallsPerMin           int `json:"logs_calls_per_min"`
+	LogsDateSweepDays         int `json:"logs_date_sweep_days"`
+	SMTPAuthFailsPer5m        int `json:"smtp_auth_fails_per_5m"`
+	SMTPUsersPerIPPer1h       int `json:"smtp_users_per_ip_per_1h"`
+	SSHAuthFailsPer5m         int `json:"ssh_auth_fails_per_5m"`
+	MaxWindowMapEntries       int `json:"max_window_map_entries"`
+}
+
+type DBMonitorCfg struct {
+	Enabled             bool    `json:"enabled"`
+	SlowLogPath         string  `json:"slow_log_path"`
+	RowsExaminedAlert   int64   `json:"rows_examined_alert"`
+	SlowQueriesPerMin   int     `json:"slow_queries_per_min"`
+	PollMySQLStatus     bool    `json:"poll_mysql_status"`
+	MySQLCommand        string  `json:"mysql_command"`
+	PollIntervalSeconds int     `json:"poll_interval_seconds"`
+	QPSSpikeMultiplier  float64 `json:"qps_spike_multiplier"`
+	BytesSentMBPerMin   float64 `json:"bytes_sent_mb_per_min"`
+	ConnSpikeMultiplier float64 `json:"conn_spike_multiplier"`
+}
+
+type HostMonitorCfg struct {
+	Enabled               bool     `json:"enabled"`
+	PollIntervalSeconds   int      `json:"poll_interval_seconds"`
+	Interfaces            []string `json:"interfaces"`
+	EgressSpikeMultiplier float64  `json:"egress_spike_multiplier"`
+	EgressMinMBPerMin     float64  `json:"egress_min_mb_per_min"`
+	WatchExternalTCP      bool     `json:"watch_external_tcp"`
+	StrictNoExternalTCP   bool     `json:"strict_no_external_tcp"`
+	NewExtIPsBurstPer5m   int      `json:"new_ext_ips_burst_per_5m"`
+	WatchMySQLPlugins     bool     `json:"watch_mysql_plugins"`
+	MySQLPluginDirs       []string `json:"mysql_plugin_dirs"`
+	WatchWebAndCron       bool     `json:"watch_web_and_cron"`
+	WebDirs               []string `json:"web_dirs"`
+	CronDirs              []string `json:"cron_dirs"`
+	WatchSSHAndPasswd     bool     `json:"watch_ssh_and_passwd"`
+	SSHKeyGlobs           []string `json:"ssh_key_globs"`
+	PasswdPath            string   `json:"passwd_path"`
+	RogueSSHPatterns      []string `json:"rogue_ssh_patterns"`
+	RogueFilePatterns     []string `json:"rogue_file_patterns"`
+	WatchMemoryScraping   bool     `json:"watch_memory_scraping"`
+	ProtectedProcs        []string `json:"protected_procs"`
+	WatchCloudMetadata    bool     `json:"watch_cloud_metadata"`
+}
+
+func Default() *Config {
+	hn, _ := os.Hostname()
+	return &Config{
+		HostName:          hn,
+		PIDFile:           "/tmp/sec-watcher.pid",
+		StatusFile:        "/tmp/sec-watcher.status.json",
+		BundlePollSeconds: 300,
+		TrustedLBIPs:      nil,
+		CheckLBVia:        false,
+		ExpectedViaHeader: "1.1 google",
+		Alert: AlertConfig{
+			CooldownSeconds: 300,
+			MinSeverity:     "P1",
+			QueueSize:       256,
+		},
+		Thresholds: ThresholdsCfg{
+			Slash24BurstIPsPerMin:     20,
+			IPBindAccountsPer24h:      2,
+			SprayAccountsPer10m:       5,
+			MailSendAccountsPer1h:     5,
+			SMTPViewsAccountsPer1h:    5,
+			TwoFAAccountsPer1h:        2,
+			APIKeyUpdatePerMin:        20,
+			SameKeyNameAccountsPer24h: 3,
+			LogsLimitAlert:            500,
+			LogsOffsetsPer5m:          5,
+			LogsCallsPerMin:           20,
+			LogsDateSweepDays:         30,
+			SMTPAuthFailsPer5m:        15,
+			SMTPUsersPerIPPer1h:       5,
+			SSHAuthFailsPer5m:         15,
+			MaxWindowMapEntries:       10000,
+		},
+		DBMonitor: DBMonitorCfg{
+			Enabled:             false,
+			RowsExaminedAlert:   100000,
+			SlowQueriesPerMin:   20,
+			PollIntervalSeconds: 30,
+			QPSSpikeMultiplier:  4.0,
+			BytesSentMBPerMin:   50.0,
+			ConnSpikeMultiplier: 3.0,
+		},
+		HostMonitor: HostMonitorCfg{
+			Enabled:               true,
+			PollIntervalSeconds:   30,
+			EgressSpikeMultiplier: 3.0,
+			EgressMinMBPerMin:     50.0,
+			WatchExternalTCP:      true,
+			StrictNoExternalTCP:   false,
+			NewExtIPsBurstPer5m:   20,
+			WatchMySQLPlugins:     true,
+			MySQLPluginDirs:       []string{"/usr/lib64/mysql/plugin", "/usr/lib/mysql/plugin"},
+			WatchWebAndCron:       true,
+			WebDirs:               []string{"/var/www/html"},
+			CronDirs:              []string{"/etc/cron.d"},
+			WatchSSHAndPasswd:     true,
+			SSHKeyGlobs:           []string{"/root/.ssh/authorized_keys", "/home/*/.ssh/authorized_keys"},
+			PasswdPath:            "/etc/passwd",
+			WatchMemoryScraping:   true,
+			ProtectedProcs:        []string{"mysqld", "postgres", "vault"},
+			WatchCloudMetadata:    true,
+		},
+	}
+}
+
+func Load(path string) (*Config, error) {
+	cfg := Default()
+	if path == "" {
+		return cfg, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, cfg); err != nil {
+		return nil, err
+	}
+	if cfg.HostName == "" {
+		cfg.HostName, _ = os.Hostname()
+	}
+	if cfg.Alert.Sinks.Slack.WebhookURL == "" && cfg.Alert.SlackWebhookURL != "" {
+		cfg.Alert.Sinks.Slack.WebhookURL = cfg.Alert.SlackWebhookURL
+	}
+	if cfg.IOCs.AttackerIPsFile != "" {
+		if ips, err := loadLineList(cfg.IOCs.AttackerIPsFile); err == nil {
+			cfg.IOCs.AttackerIPs = append(cfg.IOCs.AttackerIPs, ips...)
+		}
+	}
+	return cfg, nil
+}
+
+func loadLineList(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if idx := strings.IndexByte(line, ','); idx > 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		if line != "ip" && line != "ip_address" {
+			out = append(out, line)
+		}
+	}
+	return out, sc.Err()
+}

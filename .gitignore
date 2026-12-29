@@ -1,0 +1,11 @@
+.DS_Store
+dist/
+bin/
+*.zip
+*.tar.gz
+*.log
+*.jsonl
+*.prof
+.artifacts/
+tmp/
+/plan

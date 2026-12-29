@@ -1,0 +1,29 @@
+name: CI — Test, Stress & Linux Build
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Go Vet
+        run: go vet ./...
+
+      - name: Unit Tests + Race Detector + 50K-IP Memory Stress Test
+        run: go test -v -race ./...
+
+      - name: Cross-Compile Static Linux Binaries (amd64 & arm64)
+        run: make build-linux-amd64 build-linux-arm64
+
+      - name: Validate Example Config & Rule Bundles
+        run: ./dist/sec-watcher-linux-amd64 validate -config configs/config.example.json -rules configs/rules.d

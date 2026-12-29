@@ -1,0 +1,17 @@
+{
+  "version": "1.0.0",
+  "regex_rules": [
+    {
+      "id": "CUSTOM-01",
+      "severity": "P0",
+      "title": "Example Custom Breach Marker Detected",
+      "log_type": "any",
+      "pattern": "(?i)(CUSTOM_BREACH_MARKER|EXAMPLE_EXFIL_TAG)"
+    }
+  ],
+  "attacker_ips": [
+    "198.51.100.42"
+  ],
+  "planted_keys": [],
+  "allowlist_ips": []
+}

@@ -1,0 +1,237 @@
+package alert
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/NakliTechie/sec-watcher/internal/config"
+)
+
+type Event struct {
+	Timestamp  string            `json:"timestamp"`
+	Host       string            `json:"host"`
+	RuleID     string            `json:"rule_id"`
+	Severity   string            `json:"severity"`             // P0, P1, P2
+	Verdict    string            `json:"verdict"`              // CONFIRMED_HOSTILE, SUSPICIOUS_VERIFY, INFO
+	Confidence int               `json:"confidence"`           // 0-100
+	ActionHint string            `json:"action_hint,omitempty"`
+	Title      string            `json:"title"`
+	Details    string            `json:"details"`
+	DedupKey   string            `json:"dedup_key,omitempty"`
+	Meta       map[string]string `json:"meta,omitempty"`
+}
+
+// Sink is a pluggable alert destination (Slack, Email, SMS, GCP, AWS, etc.).
+type Sink interface {
+	Name() string
+	Send(ctx context.Context, ev Event) error
+}
+
+type Dispatcher struct {
+	cfg      config.AlertConfig
+	hostname string
+	mu       sync.Mutex
+	seen     map[string]time.Time
+	file     *os.File
+	sinks    map[string]Sink
+	queue    chan Event
+	wg       sync.WaitGroup
+	closed   atomic.Bool
+	total    atomic.Int64
+	dropped  atomic.Int64
+	Total    int
+}
+
+func NewDispatcher(cfg config.AlertConfig, hostname string) (*Dispatcher, error) {
+	qSize := cfg.QueueSize
+	if qSize <= 0 {
+		qSize = 256
+	}
+	d := &Dispatcher{
+		cfg:      cfg,
+		hostname: hostname,
+		seen:     make(map[string]time.Time),
+		sinks:    make(map[string]Sink),
+		queue:    make(chan Event, qSize),
+	}
+	if cfg.AlertLogFile != "" {
+		f, err := os.OpenFile(cfg.AlertLogFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0640)
+		if err != nil {
+			return nil, err
+		}
+		d.file = f
+	}
+
+	if cfg.Sinks.Slack.WebhookURL != "" {
+		d.RegisterSink(NewSlackSink(cfg.Sinks.Slack))
+	}
+	if len(cfg.Sinks.Email.To) > 0 && (cfg.Sinks.Email.Endpoint != "" || cfg.Sinks.Email.SMTPHost != "") {
+		d.RegisterSink(NewEmailSink(cfg.Sinks.Email))
+	}
+	if len(cfg.Sinks.SMS.To) > 0 && cfg.Sinks.SMS.Endpoint != "" {
+		d.RegisterSink(NewSMSSink(cfg.Sinks.SMS))
+	}
+	if cfg.Sinks.GCP.PubSubTopicURL != "" || cfg.Sinks.GCP.CloudLoggingStdout {
+		d.RegisterSink(NewGCPSink(cfg.Sinks.GCP))
+	}
+	if cfg.Sinks.AWS.SNSTopicARN != "" && cfg.Sinks.AWS.Region != "" {
+		d.RegisterSink(NewAWSSink(cfg.Sinks.AWS))
+	}
+
+	d.wg.Add(1)
+	go d.worker()
+	return d, nil
+}
+
+func (d *Dispatcher) RegisterSink(s Sink) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.sinks[s.Name()] = s
+}
+
+func (d *Dispatcher) SinkNames() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]string, 0, len(d.sinks))
+	for k := range d.sinks {
+		out = append(out, k)
+	}
+	return out
+}
+
+func (d *Dispatcher) TotalCount() int64 {
+	return d.total.Load()
+}
+
+func (d *Dispatcher) DroppedCount() int64 {
+	return d.dropped.Load()
+}
+
+func (d *Dispatcher) Close() {
+	if d.closed.CompareAndSwap(false, true) {
+		close(d.queue)
+		d.wg.Wait()
+		if d.file != nil {
+			_ = d.file.Close()
+		}
+	}
+}
+
+func sevRank(s string) int {
+	switch s {
+	case "P0":
+		return 0
+	case "P1":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func (d *Dispatcher) Emit(ev Event) {
+	if d.closed.Load() {
+		return
+	}
+	if sevRank(ev.Severity) > sevRank(d.cfg.MinSeverity) {
+		return
+	}
+	now := time.Now().UTC()
+	if ev.Timestamp == "" {
+		ev.Timestamp = now.Format(time.RFC3339)
+	}
+	if ev.Host == "" {
+		ev.Host = d.hostname
+	}
+	enrichVerdict(&ev)
+
+	key := ev.RuleID + "|" + ev.DedupKey
+	cooldown := time.Duration(d.cfg.CooldownSeconds) * time.Second
+
+	d.mu.Lock()
+	if cooldown > 0 {
+		if last, ok := d.seen[key]; ok && now.Sub(last) < cooldown {
+			d.mu.Unlock()
+			return
+		}
+		d.seen[key] = now
+		if len(d.seen) > 10000 {
+			for k, t := range d.seen {
+				if now.Sub(t) > cooldown*2 {
+					delete(d.seen, k)
+				}
+			}
+		}
+	}
+	d.Total++
+	d.total.Add(1)
+	b, _ := json.Marshal(ev)
+	if !d.cfg.Silent {
+		fmt.Println(string(b))
+	}
+	if d.file != nil {
+		_, _ = d.file.Write(append(b, '\n'))
+	}
+	hasRemote := len(d.sinks) > 0
+	d.mu.Unlock()
+
+	if hasRemote {
+		select {
+		case d.queue <- ev:
+		default:
+			d.dropped.Add(1)
+		}
+	}
+}
+
+func (d *Dispatcher) worker() {
+	defer d.wg.Done()
+	for ev := range d.queue {
+		targets := d.resolveSinks(ev.Severity)
+		for _, s := range targets {
+			d.deliverWithRetry(s, ev)
+		}
+	}
+}
+
+func (d *Dispatcher) resolveSinks(sev string) []Sink {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.cfg.Routes) > 0 {
+		names := d.cfg.Routes[sev]
+		out := make([]Sink, 0, len(names))
+		for _, n := range names {
+			if s, ok := d.sinks[n]; ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	out := make([]Sink, 0, len(d.sinks))
+	for name, s := range d.sinks {
+		if name == "sms" && sev != "P0" {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func (d *Dispatcher) deliverWithRetry(s Sink, ev Event) {
+	backoffs := []time.Duration{0, 500 * time.Millisecond, 1500 * time.Millisecond}
+	for _, wait := range backoffs {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		err := s.Send(ctx, ev)
+		cancel()
+		if err == nil {
+			return
+		}
+	}
+}

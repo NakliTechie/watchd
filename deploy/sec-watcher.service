@@ -1,0 +1,22 @@
+[Unit]
+Description=Sec Watcher — 24/7 Linux Security Watcher (Logs, DB Spikes, Host Egress & FIM)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/sec-watcher run -config /etc/sec-watcher/config.json -rules /etc/sec-watcher/rules.d -silent
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+MemoryMax=128M
+CPUQuota=15%
+Nice=15
+IOSchedulingClass=idle
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,132 @@
+{
+  "hostname": "",
+  "pid_file": "/var/run/sec-watcher.pid",
+  "status_file": "/var/run/sec-watcher.status.json",
+  "rules_dir": "/etc/sec-watcher/rules.d",
+  "bundle_url": "",
+  "bundle_sha256": "",
+  "bundle_poll_seconds": 300,
+  "trusted_lb_ips": [],
+  "check_lb_via": false,
+  "expected_via_header": "1.1 google",
+  "log_inputs": [
+    { "path": "/var/log/app/api-requests.log", "type": "http_json" },
+    { "path": "/var/log/app/audit-stream.log", "type": "audit_delim" },
+    { "path": "/var/log/auth.log", "type": "ssh_auth" }
+  ],
+  "alert": {
+    "alert_log_file": "/var/log/sec-watcher-alerts.jsonl",
+    "cooldown_seconds": 300,
+    "min_severity": "P1",
+    "silent": true,
+    "queue_size": 256,
+    "routes": {
+      "P0": ["slack", "sms", "email", "gcp"],
+      "P1": ["slack", "email", "gcp"],
+      "P2": []
+    },
+    "sinks": {
+      "slack": { "webhook_url": "" },
+      "email": {
+        "mode": "smtp",
+        "endpoint": "",
+        "api_key_env": "WATCHER_EMAIL_API_KEY",
+        "smtp_host": "",
+        "smtp_port": 587,
+        "smtp_user": "",
+        "smtp_pass_env": "WATCHER_SMTP_PASS",
+        "from": "sec-watcher@example.com",
+        "to": []
+      },
+      "sms": {
+        "endpoint": "",
+        "api_key_env": "WATCHER_SMS_API_KEY",
+        "to": []
+      },
+      "gcp": {
+        "pubsub_topic_url": "",
+        "use_gce_metadata_token": true,
+        "cloud_logging_stdout": false
+      },
+      "aws": {
+        "sns_topic_arn": "",
+        "region": "us-east-1",
+        "access_key_env": "WATCHER_AWS_ACCESS_KEY_ID",
+        "secret_key_env": "WATCHER_AWS_SECRET_ACCESS_KEY"
+      }
+    }
+  },
+  "allowlist": {
+    "ips": [],
+    "cidrs": [],
+    "qa_accounts": [],
+    "internal_office_ips": [],
+    "allowed_outbound_external_ips": []
+  },
+  "iocs": {
+    "attacker_ips_file": "",
+    "attacker_ips": [],
+    "planted_keys": [],
+    "leaked_internal_keys": [],
+    "canary_keys": [
+      "canary_honeypot_do_not_use"
+    ],
+    "tier0_accounts": [],
+    "sensitive_domains": [],
+    "campaign_patterns": [],
+    "rogue_users": []
+  },
+  "thresholds": {
+    "slash24_burst_ips_per_min": 20,
+    "ipbind_accounts_per_24h": 2,
+    "spray_accounts_per_10m": 5,
+    "mail_send_accounts_per_1h": 5,
+    "smtp_views_accounts_per_1h": 5,
+    "twofa_accounts_per_1h": 2,
+    "apikey_update_per_min": 20,
+    "same_key_name_accounts_per_24h": 3,
+    "logs_limit_alert": 500,
+    "logs_offsets_per_5m": 5,
+    "logs_calls_per_min": 20,
+    "logs_date_sweep_days": 30,
+    "smtp_auth_fails_per_5m": 15,
+    "smtp_users_per_ip_per_1h": 5,
+    "ssh_auth_fails_per_5m": 15,
+    "max_window_map_entries": 10000
+  },
+  "db_monitor": {
+    "enabled": true,
+    "slow_log_path": "/var/log/mysql/mysql-slow.log",
+    "rows_examined_alert": 100000,
+    "slow_queries_per_min": 20,
+    "poll_mysql_status": false,
+    "mysql_command": "mysql -N -B -e 'SHOW GLOBAL STATUS'",
+    "poll_interval_seconds": 30,
+    "qps_spike_multiplier": 4.0,
+    "bytes_sent_mb_per_min": 50.0,
+    "conn_spike_multiplier": 3.0
+  },
+  "host_monitor": {
+    "enabled": true,
+    "poll_interval_seconds": 30,
+    "interfaces": [],
+    "egress_spike_multiplier": 3.0,
+    "egress_min_mb_per_min": 50.0,
+    "watch_external_tcp": true,
+    "strict_no_external_tcp": false,
+    "new_ext_ips_burst_per_5m": 20,
+    "watch_mysql_plugins": true,
+    "mysql_plugin_dirs": ["/usr/lib64/mysql/plugin", "/usr/lib/mysql/plugin"],
+    "watch_web_and_cron": true,
+    "web_dirs": ["/var/www/html"],
+    "cron_dirs": ["/etc/cron.d"],
+    "watch_ssh_and_passwd": true,
+    "ssh_key_globs": ["/root/.ssh/authorized_keys", "/home/*/.ssh/authorized_keys"],
+    "passwd_path": "/etc/passwd",
+    "rogue_ssh_patterns": [],
+    "rogue_file_patterns": [],
+    "watch_memory_scraping": true,
+    "protected_procs": ["mysqld", "postgres", "vault"],
+    "watch_cloud_metadata": true
+  }
+}
