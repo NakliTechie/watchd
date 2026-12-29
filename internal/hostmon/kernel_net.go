@@ -81,16 +81,21 @@ func (m *Monitor) scanKernelNetForwardingSnap(procRoot string, snap []procEntry)
 		if p.cmdline == "" {
 			continue
 		}
-		lowComm := strings.ToLower(p.comm)
-		if reSysctlForwardSpoof.MatchString(p.cmdline) || reIPTablesNAT.MatchString(p.cmdline) || reNFTNat.MatchString(p.cmdline) {
-			m.disp.Emit(alert.Event{
-				RuleID:   "HOST-22",
-				Severity: "P0",
-				Title:    "Runtime IP Forwarding / NAT Spoofing Command Detected",
-				Details:  fmt.Sprintf("pid=%s comm=%s modified kernel forwarding, rp_filter, or NAT rules", p.pid, lowComm),
-				DedupKey: "kern-nat-cmd|" + lowComm + "|" + p.pid,
-				Meta:     map[string]string{"asset": "proc:" + lowComm, "pid": p.pid},
-			})
-		}
+		m.EvaluateKernelNetCmd(p.pid, p.comm, p.cmdline)
+	}
+}
+
+// EvaluateKernelNetCmd evaluates a single process command line for runtime IP forwarding / NAT spoofing (HOST-22).
+func (m *Monitor) EvaluateKernelNetCmd(pid, comm, cmdline string) {
+	lowComm := strings.ToLower(strings.TrimSpace(comm))
+	if reSysctlForwardSpoof.MatchString(cmdline) || reIPTablesNAT.MatchString(cmdline) || reNFTNat.MatchString(cmdline) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-22",
+			Severity: "P0",
+			Title:    "Runtime IP Forwarding / NAT Spoofing Command Detected",
+			Details:  fmt.Sprintf("pid=%s comm=%s modified kernel forwarding, rp_filter, or NAT rules", pid, lowComm),
+			DedupKey: "kern-nat-cmd|" + lowComm + "|" + pid,
+			Meta:     map[string]string{"asset": "proc:" + lowComm, "pid": pid},
+		})
 	}
 }

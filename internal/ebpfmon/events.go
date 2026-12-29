@@ -1,0 +1,152 @@
+package ebpfmon
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/atrium-solutions/watchd/internal/hostmon"
+	"github.com/cilium/ebpf"
+)
+
+//go:embed watchd_sensors_bpfel.o
+var embeddedBPFObj []byte
+
+var ErrUnsupportedOS = errors.New("eBPF sensors require Linux >= 5.8")
+
+const (
+	EventKindExec    uint32 = 1
+	EventKindConnect uint32 = 2
+
+	commLen      = 16
+	pathLen      = 128
+	argvSlotLen  = 64
+	argvMaxSlots = 5
+
+	execEventSize    = 16 + commLen + pathLen + (argvMaxSlots * argvSlotLen) // 480 bytes
+	connectEventSize = 20 + commLen                                          // 36 bytes
+)
+
+// ExecEvent is the decoded kernel sys_enter_execve ringbuf record.
+type ExecEvent struct {
+	PID      uint32
+	UID      uint32
+	Comm     string
+	Filename string
+	Argv     []string
+}
+
+// ConnectEvent is the decoded kernel sys_enter_connect ringbuf record.
+type ConnectEvent struct {
+	PID     uint32
+	UID     uint32
+	DstIP   string
+	DstPort int
+	Comm    string
+}
+
+// LoadSpec parses the embedded CO-RE eBPF ELF object without touching kernel syscalls.
+func LoadSpec() (*ebpf.CollectionSpec, error) {
+	return ebpf.LoadCollectionSpecFromReader(bytes.NewReader(embeddedBPFObj))
+}
+
+func cString(b []byte) string {
+	if idx := bytes.IndexByte(b, 0); idx >= 0 {
+		b = b[:idx]
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// DecodeRecord decodes a raw BPF ringbuf record into either *ExecEvent or *ConnectEvent.
+func DecodeRecord(raw []byte) (any, error) {
+	if len(raw) < 4 {
+		return nil, fmt.Errorf("short bpf record (%d bytes)", len(raw))
+	}
+	kind := binary.LittleEndian.Uint32(raw[0:4])
+	switch kind {
+	case EventKindExec:
+		if len(raw) < execEventSize {
+			return nil, fmt.Errorf("short exec_event (%d < %d)", len(raw), execEventSize)
+		}
+		ev := &ExecEvent{
+			PID:      binary.LittleEndian.Uint32(raw[4:8]),
+			UID:      binary.LittleEndian.Uint32(raw[8:12]),
+			Comm:     cString(raw[16 : 16+commLen]),
+			Filename: cString(raw[16+commLen : 16+commLen+pathLen]),
+		}
+		argc := binary.LittleEndian.Uint32(raw[12:16])
+		if argc > argvMaxSlots {
+			argc = argvMaxSlots
+		}
+		off := 16 + commLen + pathLen
+		for i := uint32(0); i < argc; i++ {
+			slot := cString(raw[off : off+argvSlotLen])
+			off += argvSlotLen
+			if slot != "" {
+				ev.Argv = append(ev.Argv, slot)
+			}
+		}
+		return ev, nil
+
+	case EventKindConnect:
+		if len(raw) < connectEventSize {
+			return nil, fmt.Errorf("short connect_event (%d < %d)", len(raw), connectEventSize)
+		}
+		ipBytes := raw[12:16]
+		ip := net.IPv4(ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3]).String()
+		ev := &ConnectEvent{
+			PID:     binary.LittleEndian.Uint32(raw[4:8]),
+			UID:     binary.LittleEndian.Uint32(raw[8:12]),
+			DstIP:   ip,
+			DstPort: int(binary.LittleEndian.Uint16(raw[16:18])),
+			Comm:    cString(raw[20 : 20+commLen]),
+		}
+		return ev, nil
+
+	default:
+		return nil, fmt.Errorf("unknown bpf event kind %d", kind)
+	}
+}
+
+// DispatchRecord decodes a ringbuf record and routes it into hostmon's real-time evaluators.
+func DispatchRecord(hm *hostmon.Monitor, raw []byte, now time.Time) error {
+	rec, err := DecodeRecord(raw)
+	if err != nil {
+		return err
+	}
+	myPID := uint32(os.Getpid())
+	switch ev := rec.(type) {
+	case *ExecEvent:
+		if ev.PID == myPID {
+			return nil
+		}
+		pidStr := strconv.FormatUint(uint64(ev.PID), 10)
+		comm := ev.Comm
+		if ev.Filename != "" {
+			comm = filepath.Base(ev.Filename)
+		}
+		cmdline := strings.Join(ev.Argv, " ")
+		if cmdline == "" {
+			cmdline = ev.Filename
+		}
+		hm.EvaluateAgenticProcess(pidStr, comm, cmdline, "")
+		hm.EvaluateCloudExfilProcess(pidStr, comm, cmdline, ev.Filename, "")
+		hm.EvaluateKernelNetCmd(pidStr, comm, cmdline)
+
+	case *ConnectEvent:
+		if ev.PID == myPID {
+			return nil
+		}
+		pidStr := strconv.FormatUint(uint64(ev.PID), 10)
+		hm.EvaluateOutboundConnect(pidStr, ev.Comm, ev.DstIP, ev.DstPort, now)
+	}
+	return nil
+}

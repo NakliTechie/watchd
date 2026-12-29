@@ -227,12 +227,6 @@ func (m *Monitor) ScanProcSocketAnomalies(procRoot string, now time.Time) {
 		return
 	}
 
-	thresh := m.cfg.InternalSprayThreshold
-	if thresh <= 0 {
-		thresh = 10
-	}
-	cutoff := now.Add(-10 * time.Minute)
-
 	for _, e := range entries {
 		if !e.IsDir() || !isDigits(e.Name()) {
 			continue
@@ -267,55 +261,72 @@ func (m *Monitor) ScanProcSocketAnomalies(procRoot string, now time.Time) {
 				continue
 			}
 
-			// HOST-16: sshd / sshd-session opening an outbound connection to a public IP (skip inbound SSH on port 22)
-			if isSSHD && conn.localPort != 22 && !isNonPublicIP(conn.remIP) && !m.allowedExt[conn.remIP] {
-				m.disp.Emit(alert.Event{
-					RuleID:   "HOST-16",
-					Severity: "P1",
-					Title:    "sshd Process Opening Outbound Connection to Public Address",
-					Details:  fmt.Sprintf("pid=%s comm=%s remote=%s:%d (possible SSH port-forward tunnel)", pid, comm, conn.remIP, conn.remPort),
-					DedupKey: "sshd-pub|" + conn.remIP,
-					Meta: map[string]string{
-						"ip":    conn.remIP,
-						"asset": "proc:" + comm,
-					},
-				})
+			// HOST-16 & HOST-17 via shared outbound evaluator (skip inbound SSH on port 22)
+			if isSSHD && conn.localPort == 22 {
+				continue
 			}
+			m.EvaluateOutboundConnect(pid, comm, conn.remIP, conn.remPort, now)
+		}
+	}
+}
 
-			// HOST-17: Remote-access tool spraying internal RFC1918 hosts on admin ports (22, 445, 3389, 5985, 5986)
-			if isSprayTool && adminPorts[conn.remPort] && isRFC1918(conn.remIP) {
-				m.mu.Lock()
-				if m.internalAdminTargets == nil {
-					m.internalAdminTargets = make(map[string]map[string]time.Time)
-				}
-				bucket := m.internalAdminTargets[comm]
-				if bucket == nil {
-					bucket = make(map[string]time.Time)
-					m.internalAdminTargets[comm] = bucket
-				}
-				for ip, ts := range bucket {
-					if ts.Before(cutoff) {
-						delete(bucket, ip)
-					}
-				}
-				bucket[conn.remIP] = now
-				count := len(bucket)
-				m.mu.Unlock()
+// EvaluateOutboundConnect evaluates a single confirmed-outbound TCP connection (from /proc or eBPF sys_enter_connect)
+// against HOST-16 (sshd public tunnel) and HOST-17 (internal admin-port lateral spray).
+func (m *Monitor) EvaluateOutboundConnect(pid, comm, remIP string, remPort int, now time.Time) {
+	lowComm := strings.ToLower(strings.TrimSpace(comm))
+	isSSHD := lowComm == "sshd" || lowComm == "sshd-session"
+	isSprayTool := sprayToolComms[lowComm] || strings.Contains(lowComm, "python")
 
-				if count >= thresh {
-					m.disp.Emit(alert.Event{
-						RuleID:   "HOST-17",
-						Severity: "P0",
-						Title:    fmt.Sprintf("Linux Process (%s) Reaching %d Internal Hosts on Admin Ports", comm, count),
-						Details:  fmt.Sprintf("pid=%s comm=%s latest=%s:%d distinct_hosts_10m=%d (threshold=%d)", pid, comm, conn.remIP, conn.remPort, count, thresh),
-						DedupKey: "int-admin-spray|" + comm,
-						Meta: map[string]string{
-							"ip":    conn.remIP,
-							"asset": "proc:" + comm,
-						},
-					})
-				}
+	if isSSHD && !isNonPublicIP(remIP) && !m.allowedExt[remIP] {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-16",
+			Severity: "P1",
+			Title:    "sshd Process Opening Outbound Connection to Public Address",
+			Details:  fmt.Sprintf("pid=%s comm=%s remote=%s:%d (possible SSH port-forward tunnel)", pid, lowComm, remIP, remPort),
+			DedupKey: "sshd-pub|" + remIP,
+			Meta: map[string]string{
+				"ip":    remIP,
+				"asset": "proc:" + lowComm,
+			},
+		})
+	}
+
+	if isSprayTool && adminPorts[remPort] && isRFC1918(remIP) {
+		thresh := m.cfg.InternalSprayThreshold
+		if thresh <= 0 {
+			thresh = 10
+		}
+		cutoff := now.Add(-10 * time.Minute)
+		m.mu.Lock()
+		if m.internalAdminTargets == nil {
+			m.internalAdminTargets = make(map[string]map[string]time.Time)
+		}
+		bucket := m.internalAdminTargets[lowComm]
+		if bucket == nil {
+			bucket = make(map[string]time.Time)
+			m.internalAdminTargets[lowComm] = bucket
+		}
+		for ip, ts := range bucket {
+			if ts.Before(cutoff) {
+				delete(bucket, ip)
 			}
+		}
+		bucket[remIP] = now
+		count := len(bucket)
+		m.mu.Unlock()
+
+		if count >= thresh {
+			m.disp.Emit(alert.Event{
+				RuleID:   "HOST-17",
+				Severity: "P0",
+				Title:    fmt.Sprintf("Linux Process (%s) Reaching %d Internal Hosts on Admin Ports", lowComm, count),
+				Details:  fmt.Sprintf("pid=%s comm=%s latest=%s:%d distinct_hosts_10m=%d (threshold=%d)", pid, lowComm, remIP, remPort, count, thresh),
+				DedupKey: "int-admin-spray|" + lowComm,
+				Meta: map[string]string{
+					"ip":    remIP,
+					"asset": "proc:" + lowComm,
+				},
+			})
 		}
 	}
 }

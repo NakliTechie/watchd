@@ -1,0 +1,74 @@
+//go:build linux
+
+package ebpfmon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/atrium-solutions/watchd/internal/hostmon"
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
+	"github.com/cilium/ebpf/ringbuf"
+	"github.com/cilium/ebpf/rlimit"
+)
+
+// Run loads the embedded CO-RE eBPF programs, attaches sys_enter_execve and sys_enter_connect
+// tracepoints, and streams kernel events into hostmon until ctx is cancelled.
+func Run(ctx context.Context, hm *hostmon.Monitor) error {
+	if err := rlimit.RemoveMemlock(); err != nil {
+		return fmt.Errorf("remove memlock rlimit: %w", err)
+	}
+	spec, err := LoadSpec()
+	if err != nil {
+		return fmt.Errorf("load bpf spec: %w", err)
+	}
+	coll, err := ebpf.NewCollection(spec)
+	if err != nil {
+		return fmt.Errorf("load bpf collection: %w", err)
+	}
+	defer coll.Close()
+
+	execProg := coll.Programs["handle_execve"]
+	connProg := coll.Programs["handle_connect"]
+	eventsMap := coll.Maps["events"]
+	if execProg == nil || connProg == nil || eventsMap == nil {
+		return fmt.Errorf("embedded bpf object missing expected programs or ringbuf map")
+	}
+
+	tpExec, err := link.Tracepoint("syscalls", "sys_enter_execve", execProg, nil)
+	if err != nil {
+		return fmt.Errorf("attach sys_enter_execve: %w", err)
+	}
+	defer tpExec.Close()
+
+	tpConn, err := link.Tracepoint("syscalls", "sys_enter_connect", connProg, nil)
+	if err != nil {
+		return fmt.Errorf("attach sys_enter_connect: %w", err)
+	}
+	defer tpConn.Close()
+
+	rd, err := ringbuf.NewReader(eventsMap)
+	if err != nil {
+		return fmt.Errorf("open ringbuf reader: %w", err)
+	}
+	defer rd.Close()
+
+	go func() {
+		<-ctx.Done()
+		_ = rd.Close()
+	}()
+
+	for {
+		rec, err := rd.Read()
+		if err != nil {
+			if errors.Is(err, ringbuf.ErrClosed) || ctx.Err() != nil {
+				return nil
+			}
+			continue
+		}
+		_ = DispatchRecord(hm, rec.RawSample, time.Now())
+	}
+}

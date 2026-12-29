@@ -20,6 +20,7 @@ import (
 	"github.com/atrium-solutions/watchd/internal/alert"
 	"github.com/atrium-solutions/watchd/internal/config"
 	"github.com/atrium-solutions/watchd/internal/dbmon"
+	"github.com/atrium-solutions/watchd/internal/ebpfmon"
 	"github.com/atrium-solutions/watchd/internal/feeds"
 	"github.com/atrium-solutions/watchd/internal/hostmon"
 	"github.com/atrium-solutions/watchd/internal/hunt"
@@ -283,6 +284,15 @@ func cmdRun(args []string) {
 			defer wg.Done()
 			hm.Run(ctx)
 		}()
+		if cfg.HostMonitor.EnableEBPF {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := ebpfmon.Run(ctx, hm); err != nil && !cfg.Alert.Silent {
+					log.Printf("watchd ebpfmon unavailable (%v); continuing with /proc polling", err)
+				}
+			}()
+		}
 	}
 	if cfg.SelfDefense.HeartbeatURL != "" {
 		hb := hostmon.NewHeartbeatSender(cfg.SelfDefense)

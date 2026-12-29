@@ -188,6 +188,7 @@ type HostMonitorCfg struct {
 	AllowedCloudBuckets      []string `json:"allowed_cloud_buckets"`
 	CloudCredGlobs           []string `json:"cloud_cred_globs"`
 	WatchKernelNetForwarding bool     `json:"watch_kernel_net_forwarding"`
+	EnableEBPF               bool     `json:"enable_ebpf"`
 }
 
 var validLogTypes = map[string]bool{
@@ -268,6 +269,7 @@ func Default() *Config {
 			WatchLocalLLMServers:     true,
 			WatchCloudExfil:          true,
 			WatchKernelNetForwarding: true,
+			EnableEBPF:               true,
 			CloudCredGlobs: []string{
 				"/root/.aws/credentials",
 				"/home/*/.aws/credentials",
