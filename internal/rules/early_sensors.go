@@ -12,7 +12,6 @@ import (
 )
 
 var (
-	reNginxCombined = regexp.MustCompile(`^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)\s+[^"]+"\s+(\d{3})\s+\S+(?:\s+"[^"]*"\s+"([^"]*)")?`)
 	reSQLFoothold   = regexp.MustCompile(`(?i)\b(create\s+(?:user|login|role)|alter\s+(?:role|login|server\s+role)\s+.*(?:sysadmin|admin|superuser)|grant\s+all|xp_cmdshell|sp_configure\s+.*xp_cmdshell|copy\s+.*\s+to\s+program|into\s+(?:outfile|dumpfile))\b`)
 	reForgottenPath = regexp.MustCompile(`(?i)/(?:provision|legacy|internal|admin|setup|debug|v0|migrate)(?:/|\?|$)`)
 	reBase64Token   = regexp.MustCompile(`[A-Za-z0-9+/]{16,}={0,2}`)
@@ -20,14 +19,80 @@ var (
 	reAIConfigProbe = regexp.MustCompile(`(?i)/(?:\.claude/(?:\.credentials\.json|settings(?:\.local)?\.json)|\.claude\.json|\.config/claude/\.credentials\.json|\.codex/auth\.json|\.mcp\.json|\.cursor/(?:mcp\.json|rules/)|\.vscode/mcp\.json|\.gemini/(?:settings|oauth_creds)\.json)`)
 )
 
+// parseNginxCombined extracts ip, method, rawPath, status, and user-agent from a standard
+// Nginx/Apache combined access log line without regex backtracking.
+func parseNginxCombined(line string) (ip, method, rawPath, status, ua string, ok bool) {
+	line = strings.TrimSpace(line)
+	sp1 := strings.IndexByte(line, ' ')
+	if sp1 <= 0 {
+		return "", "", "", "", "", false
+	}
+	ip = line[:sp1]
+
+	// Skip " - - [timestamp] \""
+	q1 := strings.IndexByte(line[sp1:], '"')
+	if q1 < 0 {
+		return "", "", "", "", "", false
+	}
+	reqStart := sp1 + q1 + 1
+	q2 := strings.IndexByte(line[reqStart:], '"')
+	if q2 <= 0 {
+		return "", "", "", "", "", false
+	}
+	req := line[reqStart : reqStart+q2]
+	mEnd := strings.IndexByte(req, ' ')
+	if mEnd <= 0 {
+		return "", "", "", "", "", false
+	}
+	method = req[:mEnd]
+	for i := 0; i < len(method); i++ {
+		if method[i] < 'A' || method[i] > 'Z' {
+			return "", "", "", "", "", false
+		}
+	}
+	pRest := req[mEnd+1:]
+	pEnd := strings.IndexByte(pRest, ' ')
+	if pEnd <= 0 {
+		return "", "", "", "", "", false
+	}
+	rawPath = pRest[:pEnd]
+
+	afterReq := strings.TrimLeft(line[reqStart+q2+1:], " ")
+	if len(afterReq) < 3 {
+		return "", "", "", "", "", false
+	}
+	status = afterReq[:3]
+	if status[0] < '0' || status[0] > '9' || status[1] < '0' || status[1] > '9' || status[2] < '0' || status[2] > '9' {
+		return "", "", "", "", "", false
+	}
+	if len(afterReq) > 3 && afterReq[3] != ' ' {
+		return "", "", "", "", "", false
+	}
+
+	// Optional: size "referer" "user-agent"
+	rest := afterReq[3:]
+	if r1 := strings.IndexByte(rest, '"'); r1 >= 0 {
+		rest = rest[r1+1:]
+		if r2 := strings.IndexByte(rest, '"'); r2 >= 0 {
+			rest = rest[r2+1:]
+			if u1 := strings.IndexByte(rest, '"'); u1 >= 0 {
+				rest = rest[u1+1:]
+				if u2 := strings.IndexByte(rest, '"'); u2 >= 0 {
+					ua = rest[:u2]
+				}
+			}
+		}
+	}
+	return ip, method, rawPath, status, ua, true
+}
+
 // ProcessNginxAccessLine parses generic Nginx/Apache combined access logs for early web-tier probes.
 func (e *Engine) ProcessNginxAccessLine(line string) {
 	e.linesScanned.Add(1)
-	m := reNginxCombined.FindStringSubmatch(strings.TrimSpace(line))
-	if m == nil {
+	ip, method, rawPath, status, ua, ok := parseNginxCombined(line)
+	if !ok {
 		return
 	}
-	ip, method, rawPath, status, ua := m[1], m[3], m[4], m[5], m[6]
 	if e.isAllowlisted(ip) {
 		return
 	}
@@ -36,16 +101,22 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 
 	// Parse clean URL path (without query) for safe alerting and path-only checks.
 	cleanPath := rawPath
+	rawQuery := ""
 	if idx := strings.IndexByte(rawPath, '?'); idx >= 0 {
 		cleanPath = rawPath[:idx]
+		rawQuery = rawPath[idx+1:]
 	}
-	decodedPath, _ := url.QueryUnescape(rawPath)
-	if decodedPath == "" {
-		decodedPath = rawPath
+	decodedPath := rawPath
+	if strings.IndexByte(rawPath, '%') >= 0 || strings.IndexByte(rawPath, '+') >= 0 {
+		if d, err := url.QueryUnescape(rawPath); err == nil && d != "" {
+			decodedPath = d
+		}
 	}
-	decodedPathOnly, err := url.PathUnescape(cleanPath)
-	if err != nil || decodedPathOnly == "" {
-		decodedPathOnly = cleanPath
+	decodedPathOnly := cleanPath
+	if strings.IndexByte(cleanPath, '%') >= 0 {
+		if d, err := url.PathUnescape(cleanPath); err == nil && d != "" {
+			decodedPathOnly = d
+		}
 	}
 
 	baseMeta := func() map[string]string {
@@ -68,10 +139,16 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 		})
 	}
 
-	// Direct or base64-encoded SQLi in request URL/query
+	// Direct or base64-encoded SQLi in request URL/query (only base64-decode query parameters, not REST path IDs)
 	sqliFound := reSQLi.MatchString(decodedPath) || reSQLFoothold.MatchString(decodedPath)
-	if !sqliFound {
-		for _, tok := range reBase64Token.FindAllString(decodedPath, 4) {
+	if !sqliFound && rawQuery != "" {
+		decodedQuery := rawQuery
+		if strings.IndexByte(rawQuery, '%') >= 0 || strings.IndexByte(rawQuery, '+') >= 0 {
+			if dq, err := url.QueryUnescape(rawQuery); err == nil && dq != "" {
+				decodedQuery = dq
+			}
+		}
+		for _, tok := range reBase64Token.FindAllString(decodedQuery, 4) {
 			if raw, err := base64.StdEncoding.DecodeString(tok); err == nil {
 				s := string(raw)
 				if reSQLi.MatchString(s) || reSQLFoothold.MatchString(s) {
@@ -93,44 +170,46 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 	}
 
 	// High-volume failed auth attempts against a single user_id (dedicated 5m window)
-	if um := reUserIDParam.FindStringSubmatch(decodedPath); um != nil && (status == "401" || status == "403" || status == "429") {
-		uid := strings.ToLower(um[1])
-		e.mu.Lock()
-		now := time.Now().UTC()
-		if len(e.nginxUserFails) < e.maxMapSize || e.nginxUserFails[uid] != nil {
-			times := append(e.nginxUserFails[uid], now)
-			cutoff := now.Add(-5 * time.Minute)
-			kept := times[:0]
-			for _, t := range times {
-				if t.After(cutoff) {
-					kept = append(kept, t)
+	if rawQuery != "" && (status == "401" || status == "403" || status == "429") {
+		if um := reUserIDParam.FindStringSubmatch(decodedPath); um != nil {
+			uid := strings.ToLower(um[1])
+			e.mu.Lock()
+			now := time.Now().UTC()
+			if len(e.nginxUserFails) < e.maxMapSize || e.nginxUserFails[uid] != nil {
+				times := append(e.nginxUserFails[uid], now)
+				cutoff := now.Add(-5 * time.Minute)
+				kept := times[:0]
+				for _, t := range times {
+					if t.After(cutoff) {
+						kept = append(kept, t)
+					}
 				}
+				e.nginxUserFails[uid] = kept
+				count := len(kept)
+				e.mu.Unlock()
+				thresh := e.cfg.Thresholds.SSHAuthFailsPer5m
+				if thresh <= 0 {
+					thresh = 15
+				}
+				if count >= thresh {
+					bfMeta := baseMeta()
+					bfMeta["user_id"] = alert.MaskSecret(uid)
+					e.disp.Emit(alert.Event{
+						RuleID:   "NGINX-USER-BRUTEFORCE",
+						Severity: "P0",
+						Title:    fmt.Sprintf("High-volume brute-force burst (%d failed attempts in 5m) against single user_id on %s", count, cleanPath),
+						Details:  fmt.Sprintf("source=nginx_access ip=%s user_id_hash=%s status=%s", ip, alert.MaskSecret(uid), status),
+						DedupKey: "uid-bf|" + uid,
+						Meta:     bfMeta,
+					})
+				}
+			} else {
+				e.mu.Unlock()
 			}
-			e.nginxUserFails[uid] = kept
-			count := len(kept)
-			e.mu.Unlock()
-			thresh := e.cfg.Thresholds.SSHAuthFailsPer5m
-			if thresh <= 0 {
-				thresh = 15
-			}
-			if count >= thresh {
-				bfMeta := baseMeta()
-				bfMeta["user_id"] = alert.MaskSecret(uid)
-				e.disp.Emit(alert.Event{
-					RuleID:   "NGINX-USER-BRUTEFORCE",
-					Severity: "P0",
-					Title:    fmt.Sprintf("High-volume brute-force burst (%d failed attempts in 5m) against single user_id on %s", count, cleanPath),
-					Details:  fmt.Sprintf("source=nginx_access ip=%s user_id_hash=%s status=%s", ip, alert.MaskSecret(uid), status),
-					DedupKey: "uid-bf|" + uid,
-					Meta:     bfMeta,
-				})
-			}
-		} else {
-			e.mu.Unlock()
 		}
 	}
 
-	if reAIConfigProbe.MatchString(decodedPathOnly) {
+	if strings.IndexByte(decodedPathOnly, '.') >= 0 && reAIConfigProbe.MatchString(decodedPathOnly) {
 		sev := "P1"
 		title := fmt.Sprintf("AI assistant credential/MCP config probe from %s on %s (HTTP %s)", ip, cleanPath, status)
 		if status == "200" && method != "HEAD" {
@@ -156,7 +235,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|ua",
 			Meta:     baseMeta(),
 		})
-	} else if reForgottenPath.MatchString(decodedPathOnly) && (status == "401" || status == "403" || status == "404" || status == "500") {
+	} else if (status == "401" || status == "403" || status == "404" || status == "500") && reForgottenPath.MatchString(decodedPathOnly) {
 		e.disp.Emit(alert.Event{
 			RuleID:   "NGINX-ZOMBIE-PROBE",
 			Severity: "P1",
