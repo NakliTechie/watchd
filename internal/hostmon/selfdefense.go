@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -93,7 +94,9 @@ func (h *HeartbeatSender) RunLoop(ctx context.Context, buildPayload func() Heart
 	if interval < 5*time.Second {
 		interval = 60 * time.Second
 	}
-	_ = h.Send(ctx, buildPayload())
+	if err := h.Send(ctx, buildPayload()); err != nil {
+		log.Printf("watchd heartbeat startup error: %v", err)
+	}
 
 	tk := time.NewTicker(interval)
 	defer tk.Stop()
@@ -102,7 +105,9 @@ func (h *HeartbeatSender) RunLoop(ctx context.Context, buildPayload func() Heart
 		case <-ctx.Done():
 			return
 		case <-tk.C:
-			_ = h.Send(ctx, buildPayload())
+			if err := h.Send(ctx, buildPayload()); err != nil {
+				log.Printf("watchd heartbeat error: %v", err)
+			}
 		}
 	}
 }

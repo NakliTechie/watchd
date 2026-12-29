@@ -570,6 +570,9 @@ func cmdSyncFeeds(args []string) {
 	if err := writeFileAtomic(*outPath, res.BundleBytes, 0640); err != nil {
 		log.Fatalf("sync-feeds write failed: %v", err)
 	}
+	for _, w := range res.Warnings {
+		fmt.Fprintf(os.Stderr, "sync-feeds warning: %s\n", w)
+	}
 	fmt.Printf("sync-feeds: wrote %s (ips=%d, uas=%d, rules=%d, sha256=%s)\n",
 		*outPath, res.IPCount, res.UACount, len(res.Bundle.RegexRules), res.BundleSHA)
 }

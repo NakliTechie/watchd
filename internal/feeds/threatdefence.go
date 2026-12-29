@@ -28,6 +28,7 @@ type SyncResult struct {
 	UACount     int
 	BundleSHA   string
 	BundleBytes []byte
+	Warnings    []string
 }
 
 // SyncThreatDefence fetches MIT-licensed ThreatDefence/agentic-attack-detections IOC feeds
@@ -65,9 +66,18 @@ func SyncThreatDefence(ctx context.Context, baseURL string) (*SyncResult, error)
 	if err != nil {
 		return nil, err
 	}
-	proxyCSV, _ := fetch("exposure/artex-proxy-pool.csv")
+	var warnings []string
+	proxyCSV, proxyErr := fetch("exposure/artex-proxy-pool.csv")
+	if proxyErr != nil {
+		warnings = append(warnings, fmt.Sprintf("optional exposure/artex-proxy-pool.csv skipped: %v", proxyErr))
+	}
 
-	return BuildThreatDefenceBundle(ipv4Txt, uaTxt, proxyCSV)
+	res, err := BuildThreatDefenceBundle(ipv4Txt, uaTxt, proxyCSV)
+	if err != nil {
+		return nil, err
+	}
+	res.Warnings = warnings
+	return res, nil
 }
 
 // BuildThreatDefenceBundle parses raw feed text into a deduplicated, validated watchd RuleBundle.
