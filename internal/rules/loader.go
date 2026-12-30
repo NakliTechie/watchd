@@ -54,6 +54,8 @@ type CompiledBundle struct {
 	LoadedAt         time.Time
 	SourceCount      int
 	RegexRules       []CompiledRegexRule
+	byLogType        map[string][]CompiledRegexRule
+	preFilter        map[string]*regexp.Regexp
 	AttackerIPs      map[string]bool
 	PlantedKeys      map[string]bool
 	LeakedKeys       map[string]bool
@@ -117,7 +119,39 @@ func MergeBundles(a, b *CompiledBundle) *CompiledBundle {
 		}
 		out.AllowCIDRs = append(out.AllowCIDRs, src.AllowCIDRs...)
 	}
+	out.buildRegexIndexes()
 	return out
+}
+
+// buildRegexIndexes groups custom regex rules by log_type (merging "any" rules) and compiles
+// a single combined RE2 pre-filter per log_type so clean log lines pay O(1) regex pass.
+func (cb *CompiledBundle) buildRegexIndexes() {
+	if len(cb.RegexRules) == 0 {
+		return
+	}
+	knownTypes := []string{"nginx_access", "http_json", "audit_delim", "audit_csv", "sql_errorlog", "smtp", "ssh_auth", "syslog", "any"}
+	cb.byLogType = make(map[string][]CompiledRegexRule, len(knownTypes))
+	cb.preFilter = make(map[string]*regexp.Regexp, len(knownTypes))
+
+	for _, lt := range knownTypes {
+		var list []CompiledRegexRule
+		var pats []string
+		for _, cr := range cb.RegexRules {
+			if cr.Def.LogType == "any" || cr.Def.LogType == lt {
+				list = append(list, cr)
+				pats = append(pats, "(?:"+cr.Def.Pattern+")")
+			}
+		}
+		if len(list) == 0 {
+			continue
+		}
+		cb.byLogType[lt] = list
+		if len(list) > 1 {
+			if comb, err := regexp.Compile(strings.Join(pats, "|")); err == nil {
+				cb.preFilter[lt] = comb
+			}
+		}
+	}
 }
 
 // SanitizeURL strips credentials and query parameters from a URL before logging or alerting.

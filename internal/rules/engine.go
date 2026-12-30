@@ -507,10 +507,23 @@ func (e *Engine) evalCustomRegexes(logType, line string) {
 	if b == nil || len(b.RegexRules) == 0 {
 		return
 	}
-	for _, cr := range b.RegexRules {
-		if cr.Def.LogType != "any" && cr.Def.LogType != logType {
-			continue
+	list := b.byLogType[logType]
+	if list == nil {
+		list = b.byLogType["any"]
+	}
+	if len(list) == 0 {
+		return
+	}
+	if pf := b.preFilter[logType]; pf != nil {
+		if !pf.MatchString(line) {
+			return
 		}
+	} else if pfAny := b.preFilter["any"]; pfAny != nil && b.byLogType[logType] == nil {
+		if !pfAny.MatchString(line) {
+			return
+		}
+	}
+	for _, cr := range list {
 		if cr.Re.MatchString(line) {
 			e.disp.Emit(alert.Event{
 				RuleID:   cr.Def.ID,
