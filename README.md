@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="marketing/social.png" alt="watchd v1.1.0 terminal card showing CO-RE eBPF execve and connect capture with HOST-12 and HOST-19 alerts" width="880">
+  <img src="marketing/social.png" alt="watchd terminal card showing CO-RE eBPF execve and connect capture with HOST-12 and HOST-19 alerts" width="880">
 </p>
 
 ## Install
@@ -39,19 +39,23 @@ Validate your config and rule bundles before deploying with `watchd validate -co
 
 Your Linux servers handle web requests, SSH logins, cron jobs, cloud CLI transfers, and database queries, and automated intrusions often execute and exit in milliseconds before an external alert fires. Full SIEM and EDR stacks require multi-gigabyte managers and vendor accounts, while ad-hoc scripts miss sliding-window bursts, BYO-key cloud exfiltration, and kernel-level changes.
 
-`watchd` runs as a silent systemd daemon under `MemoryMax=128M` and `CPUQuota=15%`, combining L7 log sensors, file-integrity monitoring, MySQL spike detection, and embedded CO-RE eBPF (`sys_enter_execve` and `sys_enter_connect`). On macOS or Linux kernels below `5.8`, it falls back automatically to `/proc` polling. Every alert carries a verdict (`CONFIRMED_HOSTILE`, `SUSPICIOUS_VERIFY`, or `INFO`), a confidence score, and a one-line next step.
+`watchd` runs as a silent systemd daemon under `MemoryMax=128M` and `CPUQuota=15%`, combining L7 log sensors, file-integrity monitoring, MySQL spike detection, live threat-intelligence ingestion, and embedded CO-RE eBPF across `6` kernel tracepoints (`execve`, `connect`, `finit_module`, `bpf`, `ptrace`, and `socket` `AF_PACKET`). On macOS or Linux kernels below `5.8`, it falls back automatically to `/proc` polling. Every alert carries a verdict (`CONFIRMED_HOSTILE`, `SUSPICIOUS_VERIFY`, or `INFO`), a confidence score, and a one-line next step.
 
 ## Results
 
 <p align="center">
-  <img src="marketing/results.svg" alt="watchd v1.1.0 benchmark chart: 500-PID /proc sweep dropped from 47.12 ms to 15.20 ms (3.10x faster) and 100k Nginx lines dropped from 1.00 s to 0.65 s (1.54x faster)" width="880">
+  <img src="marketing/load-table.png" alt="watchd v1.3.0 measured CPU load by server tier from 10 to 1,000+ req/s" width="880">
 </p>
 
-500-PID `/proc` sweep latency dropped from `47.12 ms` (`4.93 MB/op`) to `15.20 ms` (`1.73 MB/op`, `3.10x` faster), and `100,000` combined Nginx access lines dropped from `1.00 s` to `0.65 s` (`~154k` lines/s, `17.75 MB` peak RSS, `~0.45%` of one core at `1,000` req/s). Reproduce with `go test -race -count=1 ./...` and `watchd scan -type nginx_access -file <access.log>`; live eBPF capture verified on Linux `7.0.0-1028-nvidia` (`aarch64`).
+<p align="center">
+  <img src="marketing/results.svg" alt="watchd benchmark chart: 500-PID /proc sweep dropped from 47.12 ms to 15.20 ms (3.10x faster) and 100k Nginx lines dropped from 1.00 s to 0.65 s (1.54x faster)" width="880">
+</p>
 
-## Threat feeds, decoys, and self-defense
+On `v1.3.0`, `100,000` combined Nginx access lines process in `0.68 s` user CPU (`~0.68%` of one core at `1,000` req/s, `18.39 MB` peak RSS), `500`-PID `/proc` sweeps complete in `15.20 ms` (`3.10x` faster, `1.73 MB/op`), and `120` imported Sigma rules evaluate `50,000` Nginx lines in `1.32 s` (`2.69x` faster via a single-pass combined RE2 pre-filter). Chaos and fuzz suites verified `300,000` hostile lines under `-race` and `1.24M` fuzz iterations with `0` races and `0` crashes; live eBPF capture verified on Linux `7.0.0-1028-nvidia` (`aarch64`).
 
-Sync MIT-licensed agentic-framework indicators from `ThreatDefence/agentic-attack-detections` with `watchd sync-feeds`, or convert SigmaHQ YAML rules into `rules.d/*.json` bundles with `watchd import-sigma`. Production fleets pull compiled bundles automatically over HTTPS (`bundle_url`, polling every `30–300 s`) or hot-reload `/etc/watchd/rules.d/` within `5 s` with zero restart. Generate per-install randomized honey `.env` credentials paired with `canary_keys` using `watchd gen-decoy`.
+## Continuous threat intelligence, decoys, and self-defense
+
+Incorporate new threat intelligence into production fleets without rebuilding binaries or restarting daemons. Sync live IOC feeds (`watchd sync-feeds`) or convert SigmaHQ YAML detections into hot-reloadable JSON bundles (`watchd import-sigma`), validate them in CI with `watchd validate`, and distribute them over HTTPS (`bundle_url`, polling every `30–300 s`) or `/etc/watchd/rules.d/` (`5 s` atomic hot-reload, or instant on `SIGHUP`). A single-pass combined RE2 pre-filter keeps evaluation fast as your rule library grows. Generate per-install randomized honey `.env` credentials paired with `canary_keys` using `watchd gen-decoy`.
 
 Point `self_defense.heartbeat_url` at a `POST` JSON webhook or `GET` ping monitor (Healthchecks.io, Uptime Kuma) so missing heartbeats alert if `root` stops the daemon or blocks egress; see [Architecture](docs/ARCHITECTURE.md#self-defense-heartbeat-and-anti-tamper-internalhostmonselfdefensego) for the JSON block and time-bounded `/run/watchd/maintenance` sentinel.
 

@@ -1,21 +1,22 @@
 # Architecture
 
-`watchd` is a single static Go binary (`CGO_ENABLED=0`) that embeds a `13 KB` CO-RE eBPF ELF object (`internal/ebpfmon/watchd_sensors_bpfel.o`) loaded via pure-Go `cilium/ebpf`. It combines real-time kernel tracepoints, `/proc` host-integrity snapshots, streaming L7 log sensors, offline forensic hunting, and hot-reloadable JSON rule bundles.
+`watchd` is a single static Go binary (`CGO_ENABLED=0`) that embeds a `21 KB` CO-RE eBPF ELF object (`internal/ebpfmon/watchd_sensors_bpfel.o`) loaded via pure-Go `cilium/ebpf`. It combines real-time kernel tracepoints, `/proc` host-integrity snapshots, streaming L7 log sensors, continuous threat-intelligence ingestion, offline forensic hunting, and hot-reloadable JSON rule bundles.
 
 ## Detection Layers
 
 1. **Kernel eBPF sensors (`internal/ebpfmon`, Linux `>= 5.8` with BTF):**
-   - `tracepoint/syscalls/sys_enter_execve`: captures `pid`, `uid`, `comm`, `filename`, and `argv[0..4]` synchronously on every `execve()` before short-lived commands (`setsid`, `crontab`, `sysctl`, `iptables`, `nft`, `aws s3 cp`) exit.
-   - `tracepoint/syscalls/sys_enter_connect`: captures outbound IPv4 `connect()` calls (`pid`, `uid`, `comm`, `dst_ip`, `dst_port`) for exact connection direction and `SYN_SENT` scan detection.
-   - Streams fixed-size records over a `1 MiB` BPF ring buffer directly into `hostmon` evaluators (`HOST-09`..`HOST-22`). On macOS, older kernels, or non-root runs, `watchd` logs a notice and continues with `/proc` polling.
+   - `tracepoint/syscalls/sys_enter_execve`: captures `pid`, `uid`, `comm`, `filename`, and `argv[0..4]` synchronously on every `execve()` before short-lived commands (`setsid`, `crontab`, `sysctl`, `iptables`, `nft`, `aws s3 cp`, `setcap`, dot-hidden binaries, `memfd:`) exit.
+   - `tracepoint/syscalls/sys_enter_connect`: captures outbound IPv4 `connect()` calls (`pid`, `uid`, `comm`, `dst_ip`, `dst_port`) for exact connection direction, IMDS `169.254.169.254` theft (`HOST-30`), and `SYN_SENT` scan detection.
+   - `tracepoint/syscalls/sys_enter_finit_module`, `sys_enter_bpf` (`BPF_PROG_LOAD`), `sys_enter_ptrace` (`ATTACH`/`SEIZE`/`POKETEXT`/`POKEDATA`), and `sys_enter_socket` (`AF_PACKET`): filtered in-kernel so normal workloads pay near-zero ring-buffer traffic while post-boot LKM loads (`HOST-25`), eBPF/BPFDoor rootkits (`HOST-26`), and `ptrace` injection (`HOST-27`) fire in milliseconds.
+   - Streams fixed-size records over a `1 MiB` BPF ring buffer directly into `hostmon` evaluators (`HOST-09`..`HOST-33`). On macOS, older kernels, or non-root runs, `watchd` logs a notice and continues with `/proc` polling.
 2. **Host egress, process, and file-integrity monitors (`internal/hostmon`):**
-   - Single-pass `/proc` snapshot shared across `HOST-08`, `HOST-09..15`, `HOST-18`, `HOST-19..21`, and `HOST-22` (`3.10x` faster and `2.85x` less heap than separate walks).
-   - Descriptor-based `f.Stat()` file hashing and symlink alerts for MySQL plugins (`HOST-04`), web roots and cron (`HOST-05`), SSH `authorized_keys` and `/etc/passwd` (`HOST-06`), and multi-cloud credential files (`HOST-21`).
-   - `/proc/net/dev` egress spikes (`HOST-01`), `/proc/net/tcp` external connections and socket-to-PID correlation (`HOST-02..03`, `HOST-16..17`), and `/proc/sys/net/ipv4` kernel forwarding diffs (`HOST-22`).
+   - Single-pass `/proc` snapshot shared across `HOST-08`, `HOST-09..15`, `HOST-18..24`, `HOST-29`, and `HOST-32..33` (`3.10x` faster and `2.85x` less heap than separate walks).
+   - Descriptor-based `f.Stat()` file hashing and symlink alerts for MySQL plugins (`HOST-04`), web roots and cron (`HOST-05`), SSH `authorized_keys` and `/etc/passwd` (`HOST-06`), multi-cloud credential files (`HOST-21`), and privilege/persistence files (`/etc/ld.so.preload`, `sudoers`, `pam.d`, `systemd`, `shadow`, shell startup scripts, and apt/yum repo configs, `HOST-28`).
+   - `/proc/net/dev` egress spikes (`HOST-01`), `/proc/net/tcp` external connections and socket-to-PID correlation (`HOST-02..03`, `HOST-16..17`), and `/proc/sys` kernel-hardening diffs (`ip_forward`, `rp_filter`, `core_pattern`, `unprivileged_bpf_disabled`, `HOST-22` & `HOST-31`).
 3. **Streaming log engine and database monitor (`internal/tailer`, `internal/rules`, `internal/dbmon`):**
    - Rotating file tailer with inode and truncation tracking.
-   - Zero-regex `nginx_access` combined parser (`parseNginxCombined`), zero-alloc `audit_delim` parser (`parseAuditDelim`), lazy `MaskSecret`, and `O(1)` doubly-linked list sliding-window expiry (`windowSet`).
-   - MySQL slow-log and `SHOW GLOBAL STATUS` spike monitor (`DB-01..03`).
+   - Zero-regex `nginx_access` combined parser (`parseNginxCombined`), zero-alloc `audit_delim` parser (`parseAuditDelim`), lazy `MaskSecret`, `O(1)` doubly-linked list sliding-window expiry (`windowSet`), and a single-pass combined RE2 pre-filter per `log_type` (`2.69x` faster on `120` imported Sigma rules).
+   - `syslog`/`kern.log` rootkit sensor (`KERN-BPF-ROOTKIT`) and MySQL slow-log + `SHOW GLOBAL STATUS` spike monitor (`DB-01..03`).
 4. **Offline hunting, IOC feed sync, and decoys (`internal/hunt`, `internal/feeds`):**
    - `watchd hunt`: scans files, `.gz`, and `.zip` archives for primary/context IOCs, correlates IP rotations via Union-Find, detects stolen LLM-gateway keys, and runs adversary-emulation scorecards.
    - `watchd sync-feeds`: fetches MIT-licensed `ThreatDefence/agentic-attack-detections` feeds (`ipv4.txt`, `user_agents.txt`, `artex-proxy-pool.csv`), validates non-empty HTTPS responses, filters private/loopback IPs, and writes a SHA-256-hashed `rules.d/*.json` bundle.
@@ -38,7 +39,7 @@
 
 ## Alerting Architecture (`internal/alert`)
 
-`Dispatcher.Emit` defensively clones `Event.Meta` at entry and routes alerts asynchronously across a bounded queue (`queue_size`, default `256`) with 3-attempt exponential backoff:
+`Dispatcher.Emit` defensively clones `Event.Meta` at entry and routes alerts asynchronously across a bounded queue (`queue_size`, default `256`) with 3-attempt exponential backoff and a `3 s` bounded shutdown drain on `SIGTERM` so unreachable sinks never hang exit:
 
 - **Slack / generic webhook (`slack`)**
 - **Email (`email`)** — direct SMTP or JSON HTTP API
@@ -50,5 +51,5 @@
 
 ## Resource Bounds
 
-- **Memory:** Sliding-window maps enforce `max_window_map_entries` (default `10000`) plus a 60-second TTL sweeper; measured peak RSS is `17.75 MB` (`deploy/watchd.service` caps at `MemoryMax=128M`).
-- **CPU:** Measured `~0.45%` of one core at `1,000` Nginx req/s (`0.65 s` per `100,000` lines) and `15.20 ms` per `500`-PID `/proc` sweep (`CPUQuota=15%`, `Nice=15`, `IOSchedulingClass=idle`).
+- **Memory:** Sliding-window maps enforce `max_window_map_entries` (default `10000`) plus a 60-second TTL sweeper; measured peak RSS on `v1.3.0` is `18.39 MB` (`deploy/watchd.service` caps at `MemoryMax=128M`).
+- **CPU:** Measured `~0.68%` of one core at `1,000` Nginx req/s (`0.68 s` per `100,000` lines), `15.20 ms` per `500`-PID `/proc` sweep, and `1.32 s` per `50,000` Nginx lines with `120` imported Sigma rules (`CPUQuota=15%`, `Nice=15`, `IOSchedulingClass=idle`).

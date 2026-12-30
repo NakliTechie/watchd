@@ -6,7 +6,7 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 
 | Type | Format | Primary Rules |
 |---|---|---|
-| `nginx_access` | Nginx/Apache combined access logs | `NGINX-IOC-IP`, `NGINX-SQLI-PROBE`, `NGINX-USER-BRUTEFORCE`, `NGINX-AI-CONFIG-PROBE`, `NGINX-SCANNER-UA`, `NGINX-ZOMBIE-PROBE`, custom `rules.d` rules |
+| `nginx_access` | Nginx/Apache combined access logs | `NGINX-IOC-IP`, `NGINX-SQLI-PROBE`, `NGINX-USER-BRUTEFORCE`, `NGINX-AI-CONFIG-PROBE`, `NGINX-SCANNER-UA`, `NGINX-ZOMBIE-PROBE`, `NGINX-WEB-EXPLOIT`, `NGINX-4XX-BURST`, custom `rules.d` rules |
 | `sql_errorlog` | SQL Server / PostgreSQL / MySQL error and audit logs | `SQL-DB-FOOTHOLD`, custom `rules.d` rules |
 | `http_json` | JSON API request logs (`client_ip`, `method`, `path`, `user_agent`, `headers`, `body`, `event`) | `SPOOF-*`, `SQLI-*`, `IPBIND-*`, `WEBHOOK-01`, `PERSIST-*`, `EGRESS-07`, `IOC-*` |
 | `audit_delim` | Pipe-delimited audit lines (`account_id\|\|\|api_key\|\|\|host\|\|\|path\|\|\|ua\|\|\|ip`) | `CANARY-01`, `EGRESS-02`, `EGRESS-08`, `SQLI-*`, `SPRAY-01`, `IOC-*` |
