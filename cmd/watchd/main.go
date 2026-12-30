@@ -63,6 +63,8 @@ func main() {
 		cmdHunt(os.Args[2:])
 	case "sync-feeds":
 		cmdSyncFeeds(os.Args[2:])
+	case "import-sigma":
+		cmdImportSigma(os.Args[2:])
 	case "gen-decoy":
 		cmdGenDecoy(os.Args[2:])
 	case "validate":
@@ -89,8 +91,9 @@ func printUsage() {
 
 Usage:
   watchd run        -config <path> [-rules <dir>] [-heartbeat-url <url>] [-silent]
-  watchd sync-feeds -out <rules.d/threatdefence.json> [-base-url <url>]
-  watchd gen-decoy  [-out <path/.env.backup>]
+  watchd sync-feeds   -out <rules.d/threatdefence.json> [-base-url <url>]
+  watchd import-sigma -in <sigma.yml|dir> -out <rules.d/sigma.json>
+  watchd gen-decoy    [-out <path/.env.backup>]
   watchd scan       -file <path> [-stdin] -type <http_json|nginx_access|sql_errorlog|audit_delim|audit_csv|mysql_slow|smtp|ssh_auth> [-config <path>] [-rules <dir>] [-notify]
   watchd hunt       -indicators <json|csv> [-json] [-ward-signals <jsonl>] <path...>
   watchd validate   -config <path> [-rules <dir>]
@@ -587,6 +590,30 @@ func cmdSyncFeeds(args []string) {
 	}
 	fmt.Printf("sync-feeds: wrote %s (ips=%d, uas=%d, rules=%d, sha256=%s)\n",
 		*outPath, res.IPCount, res.UACount, len(res.Bundle.RegexRules), res.BundleSHA)
+}
+
+func cmdImportSigma(args []string) {
+	fs := flag.NewFlagSet("import-sigma", flag.ExitOnError)
+	inPath := fs.String("in", "", "Sigma YAML file or directory to convert")
+	outPath := fs.String("out", "", "Output path for generated rules.d JSON bundle")
+	_ = fs.Parse(args)
+
+	if *inPath == "" || *outPath == "" {
+		fmt.Fprintln(os.Stderr, "import-sigma requires -in <sigma.yml|dir> and -out <path/to/sigma.json>")
+		os.Exit(1)
+	}
+	res, err := feeds.ImportSigmaPath(*inPath)
+	if err != nil {
+		log.Fatalf("import-sigma failed: %v", err)
+	}
+	if err := writeFileAtomic(*outPath, res.BundleBytes, 0640); err != nil {
+		log.Fatalf("import-sigma write failed: %v", err)
+	}
+	for _, w := range res.Warnings {
+		fmt.Fprintf(os.Stderr, "import-sigma note: %s\n", w)
+	}
+	fmt.Printf("import-sigma: wrote %s (converted=%d, skipped=%d, sha256=%s)\n",
+		*outPath, res.Converted, res.Skipped, res.BundleSHA)
 }
 
 func cmdGenDecoy(args []string) {
