@@ -74,9 +74,15 @@ func TestNginxAIReaderAndRegistryWriteAndMultiTactic(t *testing.T) {
 	eng.ProcessNginxAccessLine(`203.0.113.55 - - [30/Dec/2026:10:00:03 +0000] "GET /.env HTTP/1.1" 404 12 "-" "Mozilla/5.0"`)
 	eng.ProcessNginxAccessLine(`203.0.113.55 - - [30/Dec/2026:10:00:04 +0000] "POST /v2/app/blobs/uploads/ HTTP/1.1" 401 12 "-" "curl/8.4"`)
 	eng.ProcessNginxAccessLine(`203.0.113.55 - - [30/Dec/2026:10:00:05 +0000] "GET /api/v1/users HTTP/1.1" 200 800 "-" "Claude-User/1.0"`)
+	// TP: Offensive framework probe URI
+	eng.ProcessNginxAccessLine(`203.0.113.66 - - [30/Dec/2026:10:00:06 +0000] "GET /downloads/.artex_probe_9f8a7b/artex_probe.txt HTTP/1.1" 404 12 "-" "Mozilla/5.0"`)
 
 	disp.Close()
 	events := readRuleEvents(t, logPath)
+
+	if countRuleEvent(events, "NGINX-AOF-PROBE") != 1 {
+		t.Fatalf("expected 1 NGINX-AOF-PROBE, got %d", countRuleEvent(events, "NGINX-AOF-PROBE"))
+	}
 
 	if countRuleEvent(events, "NGINX-REGISTRY-WRITE") != 1 {
 		t.Fatalf("expected 1 NGINX-REGISTRY-WRITE, got %d", countRuleEvent(events, "NGINX-REGISTRY-WRITE"))

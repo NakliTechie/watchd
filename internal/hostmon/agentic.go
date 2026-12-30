@@ -14,10 +14,11 @@ import (
 
 // ShroudCloud empirical Linux / cross-platform agentic-framework detection patterns (HOST-09..17).
 var (
-	// HOST-09: ARTEX numbered intent staging under /tmp
+	// HOST-09: Numbered intent staging under /tmp, isolation probes, or local AOF MITM/state paths
 	reArtexTmpStage    = regexp.MustCompile(`/tmp/(?:i[0-9]{3,7}(?:[/_. ]|$)|(?:artex|artx)[0-9]{3,7}|zz[._-]?i[0-9]{3,7})`)
 	reArtexArchExclude = regexp.MustCompile(`^/tmp/i[3-6]86(?:[/_. ]|$)`)
 	reArtexAuthKeyCmd  = regexp.MustCompile(`(ARTX[0-9]+-[0-9]{10}|artex-tunnel-[0-9]+| i[0-9]{4,7}["']? *>>)`)
+	reAOFRuntimeProbe  = regexp.MustCompile(`(?i)(?:__artex-isolation-probe|traffic/_ca/mitmproxy-ca\.(?:pem|cer)|traffic/_index/index\.sqlite|data/artex\.sqlite)`)
 
 	// HOST-10: edr-lnx-c2-ssh-remote-forward-tmp-key
 	reSSHRemoteFwd = regexp.MustCompile(` -[46AaCfGgKkMNnqsTtVvXxYy]*R *[^ -]|RemoteForward`)
@@ -98,12 +99,17 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 		}
 	}
 	keyAppendHit := strings.Contains(cmdline, "authorized_keys") && reArtexAuthKeyCmd.MatchString(cmdline)
-	if stageHit || keyAppendHit {
+	probeHit := reAOFRuntimeProbe.MatchString(cmdline)
+	if stageHit || keyAppendHit || probeHit {
+		sev := "P1"
+		if probeHit || keyAppendHit {
+			sev = "P0"
+		}
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-09",
-			Severity: "P1",
-			Title:    "Agentic Framework Intent Staging Under /tmp or ARTEX Key Append",
-			Details:  fmt.Sprintf("pid=%s comm=%s matched ARTEX/agentic staging pattern", pid, baseComm),
+			Severity: sev,
+			Title:    "Agentic Offensive Framework Staging, Isolation Probe, or Key Append",
+			Details:  fmt.Sprintf("pid=%s comm=%s matched offensive-framework runtime indicator", pid, baseComm),
 			DedupKey: "artex-stage|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})

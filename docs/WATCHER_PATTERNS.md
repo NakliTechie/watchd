@@ -29,6 +29,7 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 - **`NGINX-4XX-BURST` (P1):** Per-IP HTTP 4xx/5xx scan burst (`>= nginx_4xx_burst_per_min` in 1m).
 - **`NGINX-AI-READER-PROBE` (P1, P0 if co-occurring with prior probes):** AI-agent web-reader User-Agent (`Claude-User`, `ClaudeBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `OAI-SearchBot`) probing sensitive routes or co-occurring with attack tactics from the same IP.
 - **`NGINX-REGISTRY-WRITE` (P0):** Unauthorized container-registry write/upload probe (`POST`/`PUT`/`PATCH` `/v2/*/blobs/uploads` or `/manifests`).
+- **`NGINX-AOF-PROBE` (P0):** Automated offensive-framework reconnaissance probe URI (`downloads/.artex_probe_<hex>/artex_probe.txt`) or framework auth header/token marker.
 - **`CORR-MULTI-TACTIC` (P0):** Cross-rule escalation when `>= 3` distinct attack tactics fire from the same source IP within 15m.
 - **`SPRAY-RHYTHM-01` (P1):** Low-jitter fixed-rhythm automated authentication spray (`>= 6` failures in 10m with mean interval `>= 3 s` and stddev `< 1.5 s`).
 - **`KERN-BPF-ROOTKIT` (P0):** Linux kernel `bpf_probe_write_user` warning in `syslog` / `kern.log`.

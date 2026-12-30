@@ -156,3 +156,27 @@ func TestHOST28_AIAssistantConfigFIM(t *testing.T) {
 		t.Fatalf("expected P0 HOST-28 when .claude/settings.json is modified at runtime")
 	}
 }
+
+func TestHOST09_AOFIsolationProbeAndStatePaths(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "alerts.jsonl")
+	cfg := config.Default()
+	cfg.Alert.CooldownSeconds = 0
+	cfg.Alert.MinSeverity = "P2"
+	cfg.Alert.Silent = true
+	cfg.Alert.AlertLogFile = logPath
+
+	disp, err := alert.NewDispatcher(cfg.Alert, "test-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mon := New(cfg.HostMonitor, nil, disp)
+
+	mon.EvaluateAgenticProcess("6101", "bash", `bash -c "exec \"$0\" __artex-isolation-probe"`, "")
+	mon.EvaluateAgenticProcess("6102", "python3", `python3 proxy.py --ca traffic/_ca/mitmproxy-ca.pem`, "")
+	disp.Close()
+
+	events := readAlertEvents(t, logPath)
+	if got := countAlert(events, "HOST-09"); got != 2 {
+		t.Fatalf("expected 2 P0 HOST-09 alerts for isolation probe and MITM CA path, got %d", got)
+	}
+}

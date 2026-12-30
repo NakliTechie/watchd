@@ -22,6 +22,7 @@ var (
 	reWebExploit    = regexp.MustCompile(`(?i)(?:/\.env(?:\.|$)|/\.git/(?:config|HEAD)|\.\./|\$\{jndi:|\{\{[^}]{1,32}\}\})`)
 	reAIReaderUA    = regexp.MustCompile(`(?i)(?:claude-user|claudebot|anthropic-ai|chatgpt-user|gptbot|perplexitybot|oai-searchbot|webfetch)`)
 	reRegistryWrite = regexp.MustCompile(`(?i)^/v2/[^/]+(?:/[^/]+)?/(?:blobs/uploads|manifests)(?:/|$)`)
+	reAOFWebProbe   = regexp.MustCompile(`(?i)(?:downloads/\.artex_probe_[0-9a-f]+/artex_probe\.txt|x-artex-auth|artex_token=)`)
 )
 
 // parseNginxCombined extracts ip, method, rawPath, status, and user-agent from a standard
@@ -232,6 +233,19 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			Meta:     baseMeta(),
 		})
 		e.recordTactic(ip, "ai_config_probe", time.Now().UTC())
+	}
+
+	// Offensive framework reconnaissance URI / header marker probe
+	if reAOFWebProbe.MatchString(decodedPath) || strings.Contains(strings.ToLower(line), "x-artex-auth") {
+		e.disp.Emit(alert.Event{
+			RuleID:   "NGINX-AOF-PROBE",
+			Severity: "P0",
+			Title:    fmt.Sprintf("Agentic offensive framework probe from %s on %s (HTTP %s)", ip, cleanPath, status),
+			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s ua=%q", ip, method, status, ua),
+			DedupKey: ip + "|aofprobe|" + cleanPath,
+			Meta:     baseMeta(),
+		})
+		e.recordTactic(ip, "aof_probe", time.Now().UTC())
 	}
 
 	// Container registry write/upload probe (POST/PUT/PATCH /v2/*/blobs/uploads or /manifests)

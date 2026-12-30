@@ -1,0 +1,36 @@
+{
+  "version": "2026-12-30-aof-iocs",
+  "regex_rules": [
+    {
+      "id": "AOF-DOMAIN-01",
+      "severity": "P0",
+      "title": "Known Agentic Offensive Framework Infrastructure Domain Referenced",
+      "log_type": "any",
+      "pattern": "(?i)(?:www\\.fczst\\.com|m\\.huludao\\.me|www\\.chuzhou\\.me|www\\.ddaengshop\\.com)"
+    }
+  ],
+  "attacker_ips": [
+    "152.70.234.12",
+    "60.205.58.9",
+    "101.32.218.114",
+    "39.107.119.10",
+    "114.55.211.229",
+    "137.220.137.234",
+    "34.50.101.117",
+    "47.242.225.118",
+    "42.121.115.145",
+    "13.140.71.4",
+    "43.207.126.102",
+    "46.101.78.170",
+    "47.109.78.132",
+    "136.111.31.167",
+    "43.160.214.37",
+    "101.42.183.126",
+    "15.236.37.33",
+    "39.105.70.57",
+    "3.25.140.32",
+    "165.22.254.14"
+  ],
+  "planted_keys": [],
+  "allowlist_ips": []
+}
