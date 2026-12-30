@@ -12,6 +12,7 @@ import (
 
 var (
 	reSysctlForwardSpoof = regexp.MustCompile(`(?i)\bsysctl\b[^\n]*(?:net\.ipv4\.ip_forward\s*=\s*1|net\.ipv4\.conf\.[^=\s]+\.rp_filter\s*=\s*0)`)
+	reSysctlKernelTamper = regexp.MustCompile(`(?i)\bsysctl\b[^\n]*(?:kernel\.core_pattern\s*=|kernel\.unprivileged_bpf_disabled\s*=\s*0)`)
 	reIPTablesNAT        = regexp.MustCompile(`(?i)\biptables(?:-legacy|-nft)?\b[^\n]*-t\s+nat\b[^\n]*(?:MASQUERADE|SNAT|DNAT|REDIRECT)`)
 	reNFTNat             = regexp.MustCompile(`(?i)\bnft\b[^\n]*\b(?:masquerade|snat|dnat)\b`)
 )
@@ -39,6 +40,16 @@ func (m *Monitor) scanKernelNetForwardingSnap(procRoot string, snap []procEntry)
 		if b, err := os.ReadFile(p); err == nil {
 			curRP[p] = strings.TrimSpace(string(b))
 		}
+	}
+	corePatPath := filepath.Join(procRoot, "sys", "kernel", "core_pattern")
+	corePatVal := ""
+	if b, err := os.ReadFile(corePatPath); err == nil {
+		corePatVal = strings.TrimSpace(string(b))
+	}
+	unprivBPFPath := filepath.Join(procRoot, "sys", "kernel", "unprivileged_bpf_disabled")
+	unprivBPFVal := ""
+	if b, err := os.ReadFile(unprivBPFPath); err == nil {
+		unprivBPFVal = strings.TrimSpace(string(b))
 	}
 
 	m.mu.Lock()
@@ -74,6 +85,32 @@ func (m *Monitor) scanKernelNetForwardingSnap(procRoot string, snap []procEntry)
 		}
 		m.integ.rpFilterVals[p] = val
 	}
+	if corePatVal != "" {
+		if initialized && m.integ.corePatternVal != "" && m.integ.corePatternVal != corePatVal {
+			m.disp.Emit(alert.Event{
+				RuleID:   "HOST-31",
+				Severity: "P0",
+				Title:    "Kernel core_pattern Modified at Runtime (Container Escape / Persistence)",
+				Details:  fmt.Sprintf("path=%s changed from %q to %q", corePatPath, m.integ.corePatternVal, corePatVal),
+				DedupKey: "kern-core-pattern|" + corePatVal,
+				Meta:     map[string]string{"asset": "sysctl:kernel.core_pattern"},
+			})
+		}
+		m.integ.corePatternVal = corePatVal
+	}
+	if unprivBPFVal != "" {
+		if initialized && m.integ.unprivBPFVal != "" && m.integ.unprivBPFVal != "0" && unprivBPFVal == "0" {
+			m.disp.Emit(alert.Event{
+				RuleID:   "HOST-31",
+				Severity: "P0",
+				Title:    "Unprivileged eBPF Re-Enabled at Runtime (unprivileged_bpf_disabled -> 0)",
+				Details:  fmt.Sprintf("path=%s changed from %s to 0", unprivBPFPath, m.integ.unprivBPFVal),
+				DedupKey: "kern-unpriv-bpf-0",
+				Meta:     map[string]string{"asset": "sysctl:kernel.unprivileged_bpf_disabled"},
+			})
+		}
+		m.integ.unprivBPFVal = unprivBPFVal
+	}
 	m.mu.Unlock()
 
 	// 2. Live process inspection for sysctl / iptables NAT / nft NAT commands
@@ -95,6 +132,16 @@ func (m *Monitor) EvaluateKernelNetCmd(pid, comm, cmdline string) {
 			Title:    "Runtime IP Forwarding / NAT Spoofing Command Detected",
 			Details:  fmt.Sprintf("pid=%s comm=%s modified kernel forwarding, rp_filter, or NAT rules", pid, lowComm),
 			DedupKey: "kern-nat-cmd|" + lowComm + "|" + pid,
+			Meta:     map[string]string{"asset": "proc:" + lowComm, "pid": pid},
+		})
+	}
+	if reSysctlKernelTamper.MatchString(cmdline) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-31",
+			Severity: "P0",
+			Title:    "Kernel core_pattern or unprivileged_bpf_disabled Tampering Command",
+			Details:  fmt.Sprintf("pid=%s comm=%s modified kernel.core_pattern or unprivileged_bpf_disabled", pid, lowComm),
+			DedupKey: "kern-sysctl-tamper|" + lowComm + "|" + pid,
 			Meta:     map[string]string{"asset": "proc:" + lowComm, "pid": pid},
 		})
 	}

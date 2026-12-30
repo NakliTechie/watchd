@@ -41,11 +41,13 @@ func TestV12HostSensors(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(procRoot, "102", "cmdline"), []byte("/usr/sbin/auditd\x00"), 0644)
 	_ = os.Symlink("/tmp/implant (deleted)", filepath.Join(procRoot, "102", "exe"))
 
-	// Fileless memfd + container escape + log clear + insmod
+	// Fileless memfd + container escape + log clear + insmod + hidden ELF (HOST-32) + setcap (HOST-33)
 	hm.EvaluateV12ExecProcess("201", "elf", "", "memfd:payload", "memfd:payload")
 	hm.EvaluateV12ExecProcess("202", "sh", "", "/bin/sh", "nsenter -t 1 -m -u -n -i sh")
 	hm.EvaluateV12ExecProcess("203", "sh", "", "/bin/sh", "truncate -s 0 /var/log/auth.log")
 	hm.EvaluateV12ExecProcess("204", "insmod", "", "/sbin/insmod", "insmod /tmp/rootkit.ko")
+	hm.EvaluateV12ExecProcess("205", ".kworker", "", "/tmp/.kworker", "/tmp/.kworker")
+	hm.EvaluateV12ExecProcess("206", "setcap", "", "/sbin/setcap", "setcap cap_setuid+ep /tmp/py")
 
 	// Kernel events: finit_module (HOST-25), BPF_PROG_LOAD (HOST-26), ptrace (HOST-27), AF_PACKET (HOST-26)
 	hm.EvaluateKernelEvent(3, "301", "loader", 0, 0)
@@ -74,8 +76,8 @@ func TestV12HostSensors(t *testing.T) {
 	_ = os.WriteFile(sudoers, []byte("root ALL=(ALL:ALL) ALL\nattacker ALL=(ALL) NOPASSWD:ALL\n"), 0600)
 	hm.ScanSystemPersistenceFIM([]string{preload, sudoers})
 
-	// Expect: 4 exec (201..204) + 4 kernel (301,302,304,306) + 1 IMDS (307) + 2 snap (101,102) + 2 FIM (preload,sudoers) = 13
-	if got := disp.TotalCount(); got != 13 {
-		t.Fatalf("expected 13 v1.2.0 alerts, got %d", got)
+	// Expect: 6 exec (201..206) + 4 kernel (301,302,304,306) + 1 IMDS (307) + 2 snap (101,102) + 2 FIM (preload,sudoers) = 15
+	if got := disp.TotalCount(); got != 15 {
+		t.Fatalf("expected 15 v1.2/v1.3 alerts, got %d", got)
 	}
 }

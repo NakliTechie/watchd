@@ -166,7 +166,16 @@
       "/etc/sudoers.d/*",
       "/etc/pam.d/*",
       "/etc/systemd/system/*.service",
-      "/etc/shadow"
+      "/etc/shadow",
+      "/etc/profile",
+      "/etc/bash.bashrc",
+      "/root/.bashrc",
+      "/home/*/.bashrc",
+      "/root/.profile",
+      "/home/*/.profile",
+      "/etc/apt/sources.list",
+      "/etc/apt/sources.list.d/*",
+      "/etc/yum.repos.d/*"
     ]
   },
   "self_defense": {

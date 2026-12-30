@@ -21,15 +21,17 @@ var (
 )
 
 type IntegrityState struct {
-	initialized   bool
-	pluginHash    map[string]string
-	webCronHash   map[string]string
-	sshHash       map[string]string
-	cloudCredHash map[string]string
-	sysFIMHash    map[string]string
-	passwdUsers   map[string]string // user -> full passwd line
-	ipForwardVal  string
-	rpFilterVals  map[string]string
+	initialized    bool
+	pluginHash     map[string]string
+	webCronHash    map[string]string
+	sshHash        map[string]string
+	cloudCredHash  map[string]string
+	sysFIMHash     map[string]string
+	passwdUsers    map[string]string // user -> full passwd line
+	ipForwardVal   string
+	rpFilterVals   map[string]string
+	corePatternVal string
+	unprivBPFVal   string
 }
 
 func newIntegrityState() *IntegrityState {

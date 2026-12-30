@@ -3,6 +3,13 @@
 All notable capabilities, detection rules, and engineering upgrades are logged here.
 For the rule-by-rule specification, see [docs/WATCHER_PATTERNS.md](docs/WATCHER_PATTERNS.md).
 
+## [1.3.0] — 2026-12-30
+### Added
+- **Kernel and persistence sensors (`HOST-31`..`HOST-33`, expanded `HOST-28`):** Runtime `/proc/sys/kernel/core_pattern` and `unprivileged_bpf_disabled` tampering (`HOST-31`), dot-hidden binary execution under `/tmp`/`/var/tmp`/`/dev/shm`/`/home`/`/root` (`HOST-32`), privileged Linux capability assignment via `setcap` (`HOST-33`), and expanded FIM for shell startup scripts (`/etc/profile`, `/etc/bash.bashrc`, `~/.bashrc`, `~/.profile`) and package repository configs (`/etc/apt/sources.list*`, `/etc/yum.repos.d/*`).
+- **Sigma YAML importer (`watchd import-sigma`):** Pure-Go converter turning Linux/webserver/SSH/syslog Sigma YAML files or directories into hot-reloadable `rules.d/*.json` bundles.
+- **Single-pass combined RE2 pre-filter (`internal/rules`):** Compiles one combined pre-filter per `log_type`, speeding up `120`-rule Sigma evaluation by `2.69x` (`3.55 s` → `1.32 s` on `50,000` Nginx lines).
+- **Bounded shutdown drain (`internal/alert`):** Caps `SIGTERM` alert-sink drain at `3 s` so unreachable webhooks never stall daemon exit.
+
 ## [1.2.0] — 2026-12-30
 ### Added
 - **Expanded CO-RE eBPF (`21 KB` ELF, 6 tracepoints):** Added in-kernel-filtered `sys_enter_finit_module`, `sys_enter_bpf` (`BPF_PROG_LOAD`), `sys_enter_ptrace` (`ATTACH`/`SEIZE`/`POKETEXT`/`POKEDATA`), and `sys_enter_socket` (`AF_PACKET`) alongside `sys_enter_execve` and `sys_enter_connect`.

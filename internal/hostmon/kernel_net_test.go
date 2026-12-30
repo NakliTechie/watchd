@@ -26,10 +26,15 @@ func TestKernelNetForwardingAndNATSpoofing(t *testing.T) {
 
 	ipFwd := filepath.Join(procRoot, "sys", "net", "ipv4", "ip_forward")
 	rpAll := filepath.Join(procRoot, "sys", "net", "ipv4", "conf", "all", "rp_filter")
+	corePat := filepath.Join(procRoot, "sys", "kernel", "core_pattern")
+	unprivBPF := filepath.Join(procRoot, "sys", "kernel", "unprivileged_bpf_disabled")
 	_ = os.MkdirAll(filepath.Dir(ipFwd), 0755)
 	_ = os.MkdirAll(filepath.Dir(rpAll), 0755)
+	_ = os.MkdirAll(filepath.Dir(corePat), 0755)
 	_ = os.WriteFile(ipFwd, []byte("0\n"), 0644)
 	_ = os.WriteFile(rpAll, []byte("1\n"), 0644)
+	_ = os.WriteFile(corePat, []byte("core\n"), 0644)
+	_ = os.WriteFile(unprivBPF, []byte("2\n"), 0644)
 
 	// Baseline scan must emit 0 alerts
 	hm.ScanKernelNetForwarding(procRoot)
@@ -38,9 +43,11 @@ func TestKernelNetForwardingAndNATSpoofing(t *testing.T) {
 		t.Fatalf("expected 0 alerts on clean baseline, got %d", disp.TotalCount())
 	}
 
-	// Runtime kernel flips: ip_forward 0 -> 1 and rp_filter 1 -> 0
+	// Runtime kernel flips: ip_forward 0 -> 1, rp_filter 1 -> 0, core_pattern tamper, unprivileged_bpf_disabled -> 0
 	_ = os.WriteFile(ipFwd, []byte("1\n"), 0644)
 	_ = os.WriteFile(rpAll, []byte("0\n"), 0644)
+	_ = os.WriteFile(corePat, []byte("|/tmp/escape.sh\n"), 0644)
+	_ = os.WriteFile(unprivBPF, []byte("0\n"), 0644)
 
 	// Plus runtime sysctl and iptables NAT commands
 	p1 := filepath.Join(procRoot, "501")
@@ -53,8 +60,8 @@ func TestKernelNetForwardingAndNATSpoofing(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(p2, "cmdline"), []byte("iptables\x00-t\x00nat\x00-A\x00POSTROUTING\x00-j\x00MASQUERADE\x00"), 0644)
 
 	hm.ScanKernelNetForwarding(procRoot)
-	if got := disp.TotalCount(); got != 4 {
-		t.Fatalf("expected 4 HOST-22 alerts (ip_forward flip, rp_filter flip, sysctl, iptables NAT), got %d", got)
+	if got := disp.TotalCount(); got != 6 {
+		t.Fatalf("expected 6 HOST-22/HOST-31 alerts, got %d", got)
 	}
 }
 

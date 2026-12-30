@@ -104,7 +104,10 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 - **`HOST-25` (P0):** Post-boot kernel module load (`sys_enter_finit_module` or `insmod`/`modprobe`).
 - **`HOST-26` (P0):** Unauthorized `BPF_PROG_LOAD` (`sys_enter_bpf`) or raw `AF_PACKET` socket (`sys_enter_socket`, BPFDoor indicator).
 - **`HOST-27` (P0):** Suspicious `ptrace` process attach or memory write (`PTRACE_ATTACH`/`SEIZE`/`POKETEXT`/`POKEDATA`) from non-debugger processes.
-- **`HOST-28` (P0):** Non-empty `/etc/ld.so.preload` or unauthorized modification/symlink on `/etc/sudoers`, `/etc/pam.d/*`, `/etc/systemd/system/*.service`, or `/etc/shadow`.
+- **`HOST-28` (P0):** Non-empty `/etc/ld.so.preload` or unauthorized modification/symlink on `/etc/sudoers`, `/etc/pam.d/*`, `/etc/systemd/system/*.service`, `/etc/shadow`, shell startup files (`/etc/profile`, `/etc/bash.bashrc`, `~/.bashrc`, `~/.profile`), or package repository configs (`/etc/apt/sources.list*`, `/etc/yum.repos.d/*`).
 - **`HOST-29` (P0/P1):** Container escape primitives (`release_agent`, `docker.sock`, `containerd.sock`, `nsenter -t 1`, `debugfs`), log-clearing/history-wiping, or execution from a deleted binary (` (deleted)`).
 - **`HOST-30` (P0):** Kernel-level outbound `connect()` to cloud IMDS (`169.254.169.254`) from a non-allowlisted process.
+- **`HOST-31` (P0):** Runtime modification of `/proc/sys/kernel/core_pattern` or re-enabling unprivileged eBPF (`/proc/sys/kernel/unprivileged_bpf_disabled -> 0`).
+- **`HOST-32` (P0):** Execution of a dot-hidden binary under `/tmp`, `/var/tmp`, `/dev/shm`, `/home/*`, or `/root` (e.g., `/tmp/.x`).
+- **`HOST-33` (P0):** Privileged Linux file capability assignment via `setcap` (`cap_setuid`, `cap_sys_admin`, `cap_sys_ptrace`, `cap_net_raw`, `cap_dac_override`, `cap_bpf`).
 - **`WATCHD-TAMPER` (P0):** Unexpected `SIGTERM` shutdown or runtime modification/deletion of `config.json` or `rules.d/*.json` while `/run/watchd/maintenance` is inactive.

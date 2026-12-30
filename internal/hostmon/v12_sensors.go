@@ -18,6 +18,8 @@ var (
 	reModLoadCmd     = regexp.MustCompile(`(?i)(?:^|[ /\t])(?:insmod|modprobe)\s+`)
 	reContainerEsc   = regexp.MustCompile(`(?i)(?:release_agent|/var/run/docker\.sock|/run/containerd/containerd\.sock|\bnsenter\b[^\n]*-t\s*1\b|\bdebugfs\b)`)
 	reLogClearCmd    = regexp.MustCompile(`(?i)(?:truncate\s+-s\s*0\s+/var/log/|>\s*/var/log/|shred\b[^\n]*/var/log/|\bhistory\s+-c\b)`)
+	reHiddenExecPath = regexp.MustCompile(`^/(?:tmp|var/tmp|dev/shm|home/[^/]+|root)/\.[^/]+$`)
+	reSetcapDanger   = regexp.MustCompile(`(?i)\bsetcap\b[^\n]*(?:cap_setuid|cap_sys_admin|cap_sys_ptrace|cap_net_raw|cap_dac_override|cap_dac_read_search|cap_bpf)`)
 	webDBParentComms = map[string]bool{
 		"nginx":    true,
 		"apache2":  true,
@@ -129,6 +131,30 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 			Title:    "Log Clearing or Shell History Wiping Detected",
 			Details:  fmt.Sprintf("pid=%s comm=%s attempted to truncate/shred /var/log or clear history", pid, baseComm),
 			DedupKey: "log-clear|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	}
+
+	// HOST-32: Dot-hidden executable launched from temp or home directory (e.g. /tmp/.x)
+	if reHiddenExecPath.MatchString(filename) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-32",
+			Severity: "P0",
+			Title:    "Hidden Dot-File Binary Executed",
+			Details:  fmt.Sprintf("pid=%s comm=%s executed hidden path %q", pid, baseComm, filename),
+			DedupKey: "hidden-exec|" + filename + "|" + pid,
+			Meta:     meta,
+		})
+	}
+
+	// HOST-33: Linux file capability escalation via setcap
+	if reSetcapDanger.MatchString(cmdline) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-33",
+			Severity: "P0",
+			Title:    "Dangerous Linux Capability Assigned via setcap",
+			Details:  fmt.Sprintf("pid=%s comm=%s invoked setcap with privileged capability", pid, baseComm),
+			DedupKey: "setcap|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})
 	}
