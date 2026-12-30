@@ -6,7 +6,7 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 
 | Type | Format | Primary Rules |
 |---|---|---|
-| `nginx_access` | Nginx/Apache combined access logs | `NGINX-IOC-IP`, `NGINX-SQLI-PROBE`, `NGINX-USER-BRUTEFORCE`, `NGINX-AI-CONFIG-PROBE`, `NGINX-SCANNER-UA`, `NGINX-ZOMBIE-PROBE`, `NGINX-WEB-EXPLOIT`, `NGINX-4XX-BURST`, custom `rules.d` rules |
+| `nginx_access` | Nginx/Apache combined access logs | `NGINX-IOC-IP`, `NGINX-SQLI-PROBE`, `NGINX-USER-BRUTEFORCE`, `NGINX-AI-CONFIG-PROBE`, `NGINX-AI-READER-PROBE`, `NGINX-REGISTRY-WRITE`, `NGINX-SCANNER-UA`, `NGINX-ZOMBIE-PROBE`, `NGINX-WEB-EXPLOIT`, `NGINX-4XX-BURST`, `CORR-MULTI-TACTIC`, `SPRAY-RHYTHM-01`, custom `rules.d` rules |
 | `sql_errorlog` | SQL Server / PostgreSQL / MySQL error and audit logs | `SQL-DB-FOOTHOLD`, custom `rules.d` rules |
 | `http_json` | JSON API request logs (`client_ip`, `method`, `path`, `user_agent`, `headers`, `body`, `event`) | `SPOOF-*`, `SQLI-*`, `IPBIND-*`, `WEBHOOK-01`, `PERSIST-*`, `EGRESS-07`, `IOC-*` |
 | `audit_delim` | Pipe-delimited audit lines (`account_id\|\|\|api_key\|\|\|host\|\|\|path\|\|\|ua\|\|\|ip`) | `CANARY-01`, `EGRESS-02`, `EGRESS-08`, `SQLI-*`, `SPRAY-01`, `IOC-*` |
@@ -27,6 +27,10 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 - **`NGINX-ZOMBIE-PROBE` (P1):** `401`/`403`/`404`/`500` probing on forgotten/provisioning routes (`/provision`, `/legacy`, `/internal`, `/admin`, `/setup`, `/debug`, `/v0`, `/migrate`).
 - **`NGINX-WEB-EXPLOIT` (P1, P0 on non-HEAD HTTP 200):** Probes for `/.env`, `/.git/config`, `../` traversal, `${jndi:`, or `{{...}}` SSTI.
 - **`NGINX-4XX-BURST` (P1):** Per-IP HTTP 4xx/5xx scan burst (`>= nginx_4xx_burst_per_min` in 1m).
+- **`NGINX-AI-READER-PROBE` (P1, P0 if co-occurring with prior probes):** AI-agent web-reader User-Agent (`Claude-User`, `ClaudeBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `OAI-SearchBot`) probing sensitive routes or co-occurring with attack tactics from the same IP.
+- **`NGINX-REGISTRY-WRITE` (P0):** Unauthorized container-registry write/upload probe (`POST`/`PUT`/`PATCH` `/v2/*/blobs/uploads` or `/manifests`).
+- **`CORR-MULTI-TACTIC` (P0):** Cross-rule escalation when `>= 3` distinct attack tactics fire from the same source IP within 15m.
+- **`SPRAY-RHYTHM-01` (P1):** Low-jitter fixed-rhythm automated authentication spray (`>= 6` failures in 10m with mean interval `>= 3 s` and stddev `< 1.5 s`).
 - **`KERN-BPF-ROOTKIT` (P0):** Linux kernel `bpf_probe_write_user` warning in `syslog` / `kern.log`.
 - **`SQL-DB-FOOTHOLD` (P0):** Database privilege escalation or command execution (`CREATE LOGIN`, `ALTER SERVER ROLE ... sysadmin`, `xp_cmdshell`, `COPY ... TO PROGRAM`, `INTO OUTFILE`) in SQL logs.
 
@@ -110,4 +114,6 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 - **`HOST-31` (P0):** Runtime modification of `/proc/sys/kernel/core_pattern` or re-enabling unprivileged eBPF (`/proc/sys/kernel/unprivileged_bpf_disabled -> 0`).
 - **`HOST-32` (P0):** Execution of a dot-hidden binary under `/tmp`, `/var/tmp`, `/dev/shm`, `/home/*`, or `/root` (e.g., `/tmp/.x`).
 - **`HOST-33` (P0):** Privileged Linux file capability assignment via `setcap` (`cap_setuid`, `cap_sys_admin`, `cap_sys_ptrace`, `cap_net_raw`, `cap_dac_override`, `cap_bpf`).
+- **`HOST-34` (P1/P0):** Coding agent launched in unattended bypass mode (`--dangerously-skip-permissions`, `--yolo`, `--yes-always`) or spawning an offensive/transfer tool (`nmap`, `sqlmap`, `ffuf`, `nuclei`, `nc`, `chisel`, `rclone`).
+- **`HOST-35` (P1):** Unauthorized LLM model-weight download or staging (`.gguf`, `.safetensors`, `ollama pull`, `huggingface-cli download`) on a production server.
 - **`WATCHD-TAMPER` (P0):** Unexpected `SIGTERM` shutdown or runtime modification/deletion of `config.json` or `rules.d/*.json` while `/run/watchd/maintenance` is inactive.

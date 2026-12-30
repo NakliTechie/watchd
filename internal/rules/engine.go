@@ -139,6 +139,8 @@ type Engine struct {
 	keyUpdTimes    map[string][]time.Time
 	nginxUserFails map[string][]time.Time // user_id -> timestamps (5m)
 	nginx4xxTimes  map[string][]time.Time // ip -> 4xx/5xx timestamps (1m)
+	ipTactics      map[string]*windowSet  // ip -> distinct tactic families (15m)
+	rhythmFails    map[string][]time.Time // ip -> auth-failure timestamps (10m)
 }
 
 func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
@@ -177,6 +179,8 @@ func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
 		keyUpdTimes:    make(map[string][]time.Time),
 		nginxUserFails: make(map[string][]time.Time),
 		nginx4xxTimes:  make(map[string][]time.Time),
+		ipTactics:      make(map[string]*windowSet),
+		rhythmFails:    make(map[string][]time.Time),
 	}
 	for _, lb := range cfg.TrustedLBIPs {
 		s := strings.TrimSpace(lb)
@@ -1136,7 +1140,9 @@ func (e *Engine) ProcessSSHAuthLine(line string) {
 				Details:  fmt.Sprintf("ip=%s generated %d failed SSH logins in 5m", ip, cnt),
 				DedupKey: ip,
 			})
+			e.recordTactic(ip, "ssh_bruteforce", now)
 		}
+		e.recordAuthFailureRhythm(ip, "ssh_auth", now)
 		return
 	}
 

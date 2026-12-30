@@ -12,14 +12,37 @@ import (
 	"github.com/atrium-solutions/watchd/internal/alert"
 )
 
-// v1.2.0 detection patterns (HOST-23..30) derived from Falco, Tetragon, Tracee, Sigma, and Wazuh.
+// Runtime kernel, process, and file-integrity detection patterns (HOST-23..35).
 var (
-	reMemfdPath      = regexp.MustCompile(`^(?:memfd:|/proc/(?:self|[0-9]+)/fd/[0-9]+)`)
-	reModLoadCmd     = regexp.MustCompile(`(?i)(?:^|[ /\t])(?:insmod|modprobe)\s+`)
-	reContainerEsc   = regexp.MustCompile(`(?i)(?:release_agent|/var/run/docker\.sock|/run/containerd/containerd\.sock|\bnsenter\b[^\n]*-t\s*1\b|\bdebugfs\b)`)
-	reLogClearCmd    = regexp.MustCompile(`(?i)(?:truncate\s+-s\s*0\s+/var/log/|>\s*/var/log/|shred\b[^\n]*/var/log/|\bhistory\s+-c\b)`)
-	reHiddenExecPath = regexp.MustCompile(`^/(?:tmp|var/tmp|dev/shm|home/[^/]+|root)/\.[^/]+$`)
-	reSetcapDanger   = regexp.MustCompile(`(?i)\bsetcap\b[^\n]*(?:cap_setuid|cap_sys_admin|cap_sys_ptrace|cap_net_raw|cap_dac_override|cap_dac_read_search|cap_bpf)`)
+	reMemfdPath       = regexp.MustCompile(`^(?:memfd:|/proc/(?:self|[0-9]+)/fd/[0-9]+)`)
+	reModLoadCmd      = regexp.MustCompile(`(?i)(?:^|[ /\t])(?:insmod|modprobe)\s+`)
+	reContainerEsc    = regexp.MustCompile(`(?i)(?:release_agent|/var/run/docker\.sock|/run/containerd/containerd\.sock|\bnsenter\b[^\n]*-t\s*1\b|\bdebugfs\b)`)
+	reLogClearCmd     = regexp.MustCompile(`(?i)(?:truncate\s+-s\s*0\s+/var/log/|>\s*/var/log/|shred\b[^\n]*/var/log/|\bhistory\s+-c\b)`)
+	reHiddenExecPath  = regexp.MustCompile(`^/(?:tmp|var/tmp|dev/shm|home/[^/]+|root)/\.[^/]+$`)
+	reSetcapDanger    = regexp.MustCompile(`(?i)\bsetcap\b[^\n]*(?:cap_setuid|cap_sys_admin|cap_sys_ptrace|cap_net_raw|cap_dac_override|cap_dac_read_search|cap_bpf)`)
+	reAgentBypassMode = regexp.MustCompile(`(?i)(?:\bclaude\b[^\n]*--dangerously-skip-permissions|\bcodex\b[^\n]*(?:--yolo|--dangerously-bypass-approvals-and-sandbox)|\bgemini\b[^\n]*--yolo|\baider\b[^\n]*--yes-always)`)
+	reModelWeightDrop = regexp.MustCompile(`(?i)(?:\bollama\s+pull\b|\bhuggingface-cli\s+download\b|\bhf\s+download\b|(?:curl|wget|aria2c|scp|rsync)\b[^\n]*\.(?:gguf|safetensors|ggml)\b)`)
+	agentParentComms  = map[string]bool{
+		"claude":   true,
+		"codex":    true,
+		"gemini":   true,
+		"aider":    true,
+		"opencode": true,
+	}
+	offensiveChildComms = map[string]bool{
+		"nmap":     true,
+		"masscan":  true,
+		"sqlmap":   true,
+		"ffuf":     true,
+		"gobuster": true,
+		"nuclei":   true,
+		"hydra":    true,
+		"nc":       true,
+		"ncat":     true,
+		"socat":    true,
+		"chisel":   true,
+		"rclone":   true,
+	}
 	webDBParentComms = map[string]bool{
 		"nginx":    true,
 		"apache2":  true,
@@ -155,6 +178,36 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 			Title:    "Dangerous Linux Capability Assigned via setcap",
 			Details:  fmt.Sprintf("pid=%s comm=%s invoked setcap with privileged capability", pid, baseComm),
 			DedupKey: "setcap|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	}
+
+	// HOST-34: Coding agent running in bypass/auto-approve mode or spawning offensive tools
+	if (agentParentComms[baseParent] && offensiveChildComms[baseComm]) || reAgentBypassMode.MatchString(cmdline) {
+		sev := "P1"
+		title := fmt.Sprintf("Coding Agent Launched in Unattended Bypass Mode (%s)", baseComm)
+		if agentParentComms[baseParent] && offensiveChildComms[baseComm] {
+			sev = "P0"
+			title = fmt.Sprintf("Coding Agent (%s) Spawned Offensive/Transfer Tool (%s)", baseParent, baseComm)
+		}
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-34",
+			Severity: sev,
+			Title:    title,
+			Details:  fmt.Sprintf("pid=%s parent=%s comm=%s", pid, baseParent, baseComm),
+			DedupKey: "agent-bypass|" + baseParent + "|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
+	}
+
+	// HOST-35: Shadow LLM model-weight download/staging on a production server
+	if reModelWeightDrop.MatchString(cmdline) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-35",
+			Severity: "P1",
+			Title:    "Unauthorized LLM Model Weights Download/Staging Detected",
+			Details:  fmt.Sprintf("pid=%s comm=%s downloading or staging model weights (.gguf/.safetensors/ollama/hf)", pid, baseComm),
+			DedupKey: "model-drop|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})
 	}
@@ -307,7 +360,8 @@ func (m *Monitor) ScanV12ProcsSnap(procRoot string, snap []procEntry) {
 			})
 		}
 		parentComm := ""
-		if shellChildComms[strings.ToLower(p.comm)] {
+		lowerComm := strings.ToLower(p.comm)
+		if shellChildComms[lowerComm] || offensiveChildComms[lowerComm] {
 			parentComm = ReadParentComm(procRoot, p.pid)
 		}
 		m.EvaluateV12ExecProcess(p.pid, p.comm, parentComm, exe, p.cmdline)

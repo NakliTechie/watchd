@@ -3,8 +3,10 @@ package rules
 import (
 	"encoding/base64"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,6 +20,8 @@ var (
 	reUserIDParam   = regexp.MustCompile(`(?i)(?:user_id|userid|username|account_id|login)=([^&\s]+)`)
 	reAIConfigProbe = regexp.MustCompile(`(?i)/(?:\.claude/(?:\.credentials\.json|settings(?:\.local)?\.json)|\.claude\.json|\.config/claude/\.credentials\.json|\.codex/auth\.json|\.mcp\.json|\.cursor/(?:mcp\.json|rules/)|\.vscode/mcp\.json|\.gemini/(?:settings|oauth_creds)\.json)`)
 	reWebExploit    = regexp.MustCompile(`(?i)(?:/\.env(?:\.|$)|/\.git/(?:config|HEAD)|\.\./|\$\{jndi:|\{\{[^}]{1,32}\}\})`)
+	reAIReaderUA    = regexp.MustCompile(`(?i)(?:claude-user|claudebot|anthropic-ai|chatgpt-user|gptbot|perplexitybot|oai-searchbot|webfetch)`)
+	reRegistryWrite = regexp.MustCompile(`(?i)^/v2/[^/]+(?:/[^/]+)?/(?:blobs/uploads|manifests)(?:/|$)`)
 )
 
 // parseNginxCombined extracts ip, method, rawPath, status, and user-agent from a standard
@@ -168,6 +172,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|sqli|" + cleanPath,
 			Meta:     baseMeta(),
 		})
+		e.recordTactic(ip, "sqli", time.Now().UTC())
 	}
 
 	// High-volume failed auth attempts against a single user_id (dedicated 5m window)
@@ -208,6 +213,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 				e.mu.Unlock()
 			}
 		}
+		e.recordAuthFailureRhythm(ip, "nginx_access", time.Now().UTC())
 	}
 
 	if strings.IndexByte(decodedPathOnly, '.') >= 0 && reAIConfigProbe.MatchString(decodedPathOnly) {
@@ -225,6 +231,20 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|aiconf|" + cleanPath + "|" + status,
 			Meta:     baseMeta(),
 		})
+		e.recordTactic(ip, "ai_config_probe", time.Now().UTC())
+	}
+
+	// Container registry write/upload probe (POST/PUT/PATCH /v2/*/blobs/uploads or /manifests)
+	if (method == "POST" || method == "PUT" || method == "PATCH") && strings.HasPrefix(decodedPathOnly, "/v2/") && reRegistryWrite.MatchString(decodedPathOnly) {
+		e.disp.Emit(alert.Event{
+			RuleID:   "NGINX-REGISTRY-WRITE",
+			Severity: "P0",
+			Title:    fmt.Sprintf("Unauthorized container registry write probe (%s %s) from %s (HTTP %s)", method, cleanPath, ip, status),
+			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s ua=%q", ip, method, status, ua),
+			DedupKey: ip + "|regwrite|" + cleanPath,
+			Meta:     baseMeta(),
+		})
+		e.recordTactic(ip, "registry_write", time.Now().UTC())
 	}
 
 	// Fast-path pre-filter: only run web-exploit regex when path/query contains '.', '{', or '$'
@@ -241,6 +261,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|webexp|" + cleanPath + "|" + status,
 			Meta:     baseMeta(),
 		})
+		e.recordTactic(ip, "web_exploit", time.Now().UTC())
 	}
 
 	// Per-IP 4xx/5xx burst detector (catches browser-UA fuzzers; zero work on 2xx/3xx)
@@ -287,6 +308,21 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|ua",
 			Meta:     baseMeta(),
 		})
+		e.recordTactic(ip, "scanner_ua", time.Now().UTC())
+	} else if ua != "" && reAIReaderUA.MatchString(ua) && (reForgottenPath.MatchString(decodedPathOnly) || e.hasPriorTactic(ip)) {
+		sev := "P1"
+		if e.hasPriorTactic(ip) {
+			sev = "P0"
+		}
+		e.disp.Emit(alert.Event{
+			RuleID:   "NGINX-AI-READER-PROBE",
+			Severity: sev,
+			Title:    fmt.Sprintf("AI-agent web-reader UA (%q) probing %s from %s (HTTP %s)", ua, cleanPath, ip, status),
+			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s ua=%q", ip, method, status, ua),
+			DedupKey: ip + "|aireader|" + cleanPath,
+			Meta:     baseMeta(),
+		})
+		e.recordTactic(ip, "ai_reader", time.Now().UTC())
 	} else if (status == "401" || status == "403" || status == "404" || status == "500") && reForgottenPath.MatchString(decodedPathOnly) {
 		e.disp.Emit(alert.Event{
 			RuleID:   "NGINX-ZOMBIE-PROBE",
@@ -295,6 +331,127 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s", ip, method, status),
 			DedupKey: ip + "|zombie|" + cleanPath,
 			Meta:     baseMeta(),
+		})
+		e.recordTactic(ip, "zombie_probe", time.Now().UTC())
+	}
+}
+
+// recordTactic tracks distinct attack tactic families per IP over a 15-minute sliding window.
+// When >= 3 distinct tactics fire on the same source IP, it escalates to P0 CORR-MULTI-TACTIC.
+func (e *Engine) recordTactic(ip, tactic string, now time.Time) {
+	if ip == "" || tactic == "" {
+		return
+	}
+	e.mu.Lock()
+	ws := e.ipTactics[ip]
+	if ws == nil {
+		if len(e.ipTactics) >= e.maxMapSize {
+			e.mu.Unlock()
+			return
+		}
+		ws = newWindowSet()
+		e.ipTactics[ip] = ws
+	}
+	ws.prune(now.Add(-15 * time.Minute))
+	ws.touch(tactic, now)
+	count := len(ws.entries)
+	var tactics []string
+	if count >= 3 {
+		tactics = make([]string, 0, count)
+		for k := range ws.entries {
+			tactics = append(tactics, k)
+		}
+		sort.Strings(tactics)
+	}
+	e.mu.Unlock()
+
+	if count >= 3 {
+		e.disp.Emit(alert.Event{
+			RuleID:   "CORR-MULTI-TACTIC",
+			Severity: "P0",
+			Title:    fmt.Sprintf("Multi-tactic attack sequence (%d distinct tactics in 15m) from %s", count, ip),
+			Details:  fmt.Sprintf("ip=%s tactics=%s", ip, strings.Join(tactics, ",")),
+			DedupKey: "corr-multi|" + ip,
+			Meta:     map[string]string{"ip": ip, "tactics": strings.Join(tactics, ",")},
+		})
+	}
+}
+
+func (e *Engine) hasPriorTactic(ip string) bool {
+	if ip == "" {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ws := e.ipTactics[ip]
+	if ws == nil {
+		return false
+	}
+	ws.prune(time.Now().UTC().Add(-15 * time.Minute))
+	return len(ws.entries) > 0
+}
+
+// recordAuthFailureRhythm detects low-jitter, fixed-rhythm password sprays (>= 6 auth failures
+// from one IP within 10m with mean interval >= 3s and standard deviation < 1.5s).
+func (e *Engine) recordAuthFailureRhythm(ip, source string, now time.Time) {
+	if ip == "" {
+		return
+	}
+	e.mu.Lock()
+	if len(e.rhythmFails) >= e.maxMapSize && e.rhythmFails[ip] == nil {
+		e.mu.Unlock()
+		return
+	}
+	times := append(e.rhythmFails[ip], now)
+	cutoff := now.Add(-10 * time.Minute)
+	kept := times[:0]
+	for _, t := range times {
+		if !t.Before(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) > 32 {
+		kept = kept[len(kept)-32:]
+	}
+	e.rhythmFails[ip] = kept
+	var snapshot []time.Time
+	if len(kept) >= 6 {
+		snapshot = append([]time.Time(nil), kept...)
+	}
+	e.mu.Unlock()
+
+	if len(snapshot) < 6 {
+		return
+	}
+	n := len(snapshot) - 1
+	deltas := make([]float64, n)
+	var sum float64
+	for i := 0; i < n; i++ {
+		d := snapshot[i+1].Sub(snapshot[i]).Seconds()
+		if d < 0 {
+			return
+		}
+		deltas[i] = d
+		sum += d
+	}
+	mean := sum / float64(n)
+	if mean < 3.0 {
+		return
+	}
+	var sqDiff float64
+	for _, d := range deltas {
+		diff := d - mean
+		sqDiff += diff * diff
+	}
+	stddev := math.Sqrt(sqDiff / float64(n))
+	if stddev < 1.5 {
+		e.disp.Emit(alert.Event{
+			RuleID:   "SPRAY-RHYTHM-01",
+			Severity: "P1",
+			Title:    fmt.Sprintf("Fixed-rhythm automated auth spray from %s (%d failures, mean=%.1fs, stddev=%.2fs)", ip, len(snapshot), mean, stddev),
+			Details:  fmt.Sprintf("source=%s ip=%s failures=%d mean_interval_s=%.2f stddev_s=%.2f", source, ip, len(snapshot), mean, stddev),
+			DedupKey: "rhythm|" + ip,
+			Meta:     map[string]string{"ip": ip, "source": source},
 		})
 	}
 }
