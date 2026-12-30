@@ -19,10 +19,11 @@
 4. **Offline hunting, IOC feed sync, and decoys (`internal/hunt`, `internal/feeds`):**
    - `watchd hunt`: scans files, `.gz`, and `.zip` archives for primary/context IOCs, correlates IP rotations via Union-Find, detects stolen LLM-gateway keys, and runs adversary-emulation scorecards.
    - `watchd sync-feeds`: fetches MIT-licensed `ThreatDefence/agentic-attack-detections` feeds (`ipv4.txt`, `user_agents.txt`, `artex-proxy-pool.csv`), validates non-empty HTTPS responses, filters private/loopback IPs, and writes a SHA-256-hashed `rules.d/*.json` bundle.
+   - `watchd import-sigma`: pure-Go converter that walks a Sigma `.yml`/`.yaml` file or directory, compiles supported Linux/webserver/SSH/syslog rules (skipping Windows/cloud-only or `< 6`-char noisy patterns), and writes a SHA-256-hashed `rules.d/*.json` bundle.
    - `watchd gen-decoy`: creates a per-install randomized honey `.env` (`O_EXCL`, never overwrites) and prints matching `canary_keys` to stderr.
-5. **Hot-reloadable rule bundles (`internal/rules/loader.go`):**
-   - Watches `rules.d/*.json` (`mtime` poll and `SIGHUP`) and optional SHA-256-verified `bundle_url`.
-   - Validates JSON and compiles every regex before publishing `CompiledBundle` under `bundleMu`; invalid updates emit `WATCHER-CONFIG-ERR` and keep the last valid bundle active.
+5. **Production rule delivery and hot reload (`internal/rules/loader.go`):**
+   - **HTTPS pull (`bundle_url`):** CI runs `watchd import-sigma` / `watchd sync-feeds`, validates with `watchd validate`, and uploads `bundle.json` to an HTTPS bucket (S3, R2, GCS). Production hosts poll every `bundle_poll_seconds` (default `300 s`, minimum `30 s`). Leave `bundle_sha256` empty for auto-updating HTTPS feeds, or pin `bundle_sha256` for immutable releases.
+   - **Push to `rules.d/`:** Ansible/GitOps writes `*.json` into `/etc/watchd/rules.d/` (touch `/run/watchd/maintenance` first when `watch_config_integrity` is enabled). `watchd` detects `mtime` changes within `5 s` (or immediately on `SIGHUP`), compiles every regex, and swaps `CompiledBundle` atomically under `bundleMu`; invalid updates emit `WATCHER-CONFIG-ERR` and keep the last valid bundle active.
 
 ## Self-Defense Heartbeat and Anti-Tamper (`internal/hostmon/selfdefense.go`)
 

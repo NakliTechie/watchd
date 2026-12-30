@@ -51,7 +51,7 @@ Your Linux servers handle web requests, SSH logins, cron jobs, cloud CLI transfe
 
 ## Threat feeds, decoys, and self-defense
 
-Sync MIT-licensed agentic-framework indicators from `ThreatDefence/agentic-attack-detections` into `/etc/watchd/rules.d/` with `watchd sync-feeds`, or drop custom JSON bundles that hot-reload atomically while rejecting invalid regexes with `WATCHER-CONFIG-ERR`. Generate per-install randomized honey `.env` credentials paired with `canary_keys` using `watchd gen-decoy`.
+Sync MIT-licensed agentic-framework indicators from `ThreatDefence/agentic-attack-detections` with `watchd sync-feeds`, or convert SigmaHQ YAML rules into `rules.d/*.json` bundles with `watchd import-sigma`. Production fleets pull compiled bundles automatically over HTTPS (`bundle_url`, polling every `30–300 s`) or hot-reload `/etc/watchd/rules.d/` within `5 s` with zero restart. Generate per-install randomized honey `.env` credentials paired with `canary_keys` using `watchd gen-decoy`.
 
 Point `self_defense.heartbeat_url` at a `POST` JSON webhook or `GET` ping monitor (Healthchecks.io, Uptime Kuma) so missing heartbeats alert if `root` stops the daemon or blocks egress; see [Architecture](docs/ARCHITECTURE.md#self-defense-heartbeat-and-anti-tamper-internalhostmonselfdefensego) for the JSON block and time-bounded `/run/watchd/maintenance` sentinel.
 
@@ -65,8 +65,9 @@ Route alerts by severity (`P0`, `P1`, `P2`) across Slack webhooks, SMTP or HTTP 
 watchd run        -config /etc/watchd/config.json -rules /etc/watchd/rules.d -silent  # 24x7 daemon (eBPF + /proc + logs)
 watchd scan       -file /path/to/access.log.gz -type nginx_access                     # offline log scan
 watchd hunt       -indicators indicators.json /var/log/                               # offline IOC hunt across files and archives
-watchd sync-feeds -out /etc/watchd/rules.d/threatdefence.json                         # sync ThreatDefence MIT IOC feed bundle
-watchd gen-decoy  -out /var/www/app/.env.backup                                       # generate randomized honey .env and canary keys
+watchd sync-feeds   -out /etc/watchd/rules.d/threatdefence.json                       # sync ThreatDefence MIT IOC feed bundle
+watchd import-sigma -in ./sigma-rules/linux -out /etc/watchd/rules.d/sigma.json       # convert Sigma YAML rules to rules.d bundle
+watchd gen-decoy    -out /var/www/app/.env.backup                                     # generate randomized honey .env and canary keys
 watchd validate   -config /etc/watchd/config.json -rules /etc/watchd/rules.d          # validate config and rule bundles
 watchd test-alert -config /etc/watchd/config.json -severity P1                        # send synthetic test alert
 watchd reload     -config /etc/watchd/config.json                                     # send SIGHUP rule reload
