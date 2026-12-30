@@ -52,19 +52,21 @@ type Sink interface {
 }
 
 type Dispatcher struct {
-	cfg      config.AlertConfig
-	hostname string
-	mu       sync.Mutex
-	seen     map[string]seenEntry
-	file     *os.File
-	sinks    map[string]Sink
-	queue    chan Event
-	wg       sync.WaitGroup
-	closed   bool
-	total    atomic.Int64
-	dropped  atomic.Int64
-	failed   atomic.Int64
-	Total    int
+	cfg        config.AlertConfig
+	hostname   string
+	mu         sync.Mutex
+	seen       map[string]seenEntry
+	file       *os.File
+	sinks      map[string]Sink
+	queue      chan Event
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+	wg         sync.WaitGroup
+	closed     bool
+	total      atomic.Int64
+	dropped    atomic.Int64
+	failed     atomic.Int64
+	Total      int
 }
 
 func NewDispatcher(cfg config.AlertConfig, hostname string) (*Dispatcher, error) {
@@ -72,12 +74,15 @@ func NewDispatcher(cfg config.AlertConfig, hostname string) (*Dispatcher, error)
 	if qSize <= 0 {
 		qSize = 256
 	}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	d := &Dispatcher{
-		cfg:      cfg,
-		hostname: hostname,
-		seen:     make(map[string]seenEntry),
-		sinks:    make(map[string]Sink),
-		queue:    make(chan Event, qSize),
+		cfg:        cfg,
+		hostname:   hostname,
+		seen:       make(map[string]seenEntry),
+		sinks:      make(map[string]Sink),
+		queue:      make(chan Event, qSize),
+		stopCtx:    stopCtx,
+		stopCancel: stopCancel,
 	}
 	if cfg.AlertLogFile != "" {
 		f, err := os.OpenFile(cfg.AlertLogFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0640)
@@ -149,7 +154,11 @@ func (d *Dispatcher) Close() {
 	close(d.queue)
 	d.mu.Unlock()
 
+	// Allow healthy sinks up to 3s to flush on shutdown, then cancel slow/failing retries cleanly.
+	drainTimer := time.AfterFunc(3*time.Second, d.stopCancel)
 	d.wg.Wait()
+	drainTimer.Stop()
+	d.stopCancel()
 
 	d.mu.Lock()
 	if d.file != nil {
@@ -243,8 +252,16 @@ func (d *Dispatcher) Emit(ev Event) {
 func (d *Dispatcher) worker() {
 	defer d.wg.Done()
 	for ev := range d.queue {
+		if d.stopCtx.Err() != nil {
+			d.dropped.Add(1)
+			continue
+		}
 		targets := d.resolveSinks(ev.Severity)
 		for _, s := range targets {
+			if d.stopCtx.Err() != nil {
+				d.dropped.Add(1)
+				break
+			}
 			d.deliverWithRetry(s, ev)
 		}
 	}
@@ -278,9 +295,18 @@ func (d *Dispatcher) deliverWithRetry(s Sink, ev Event) {
 	var lastErr error
 	for _, wait := range backoffs {
 		if wait > 0 {
-			time.Sleep(wait)
+			select {
+			case <-d.stopCtx.Done():
+				d.failed.Add(1)
+				return
+			case <-time.After(wait):
+			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		if d.stopCtx.Err() != nil {
+			d.failed.Add(1)
+			return
+		}
+		ctx, cancel := context.WithTimeout(d.stopCtx, 6*time.Second)
 		lastErr = s.Send(ctx, ev)
 		cancel()
 		if lastErr == nil {
