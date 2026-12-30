@@ -18,10 +18,10 @@ jobs:
         with:
           go-version: '1.23'
 
-      - name: Vet & Test
+      - name: Vet & Release Stress Gate (10k/s Live Soak + 500k Burst + Chaos + Fuzz)
         run: |
           go vet ./...
-          go test -race ./...
+          make release-stress
 
       - name: Build Static Binaries
         env:
