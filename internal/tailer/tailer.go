@@ -92,21 +92,27 @@ func Tail(ctx context.Context, path string, onLine func(string)) {
 				continue
 			}
 			for {
-				chunk, err := reader.ReadString('\n')
-				if len(chunk) > 0 {
-					offset += int64(len(chunk))
-					if partial.Len()+len(chunk) > maxTailLineBytes {
+				if ctx.Err() != nil {
+					return
+				}
+				slice, err := reader.ReadSlice('\n')
+				if len(slice) > 0 {
+					offset += int64(len(slice))
+					if partial.Len() < maxTailLineBytes {
 						remaining := maxTailLineBytes - partial.Len()
-						if remaining > 0 {
-							partial.WriteString(chunk[:remaining])
+						if len(slice) > remaining {
+							partial.Write(slice[:remaining])
+						} else {
+							partial.Write(slice)
 						}
-					} else {
-						partial.WriteString(chunk)
 					}
-					if strings.HasSuffix(chunk, "\n") {
+					if err != bufio.ErrBufferFull && slice[len(slice)-1] == '\n' {
 						onLine(strings.TrimRight(partial.String(), "\r\n"))
 						partial.Reset()
 					}
+				}
+				if err == bufio.ErrBufferFull {
+					continue
 				}
 				if err != nil {
 					break
