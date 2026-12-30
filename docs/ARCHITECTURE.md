@@ -19,7 +19,7 @@
    - `syslog`/`kern.log` rootkit sensor (`KERN-BPF-ROOTKIT`) and MySQL slow-log + `SHOW GLOBAL STATUS` spike monitor (`DB-01..03`).
 4. **Offline hunting, IOC feed sync, and decoys (`internal/hunt`, `internal/feeds`):**
    - `watchd hunt`: scans files, `.gz`, and `.zip` archives for primary/context IOCs, correlates IP rotations via Union-Find, detects stolen LLM-gateway keys, and runs adversary-emulation scorecards.
-   - `watchd sync-feeds`: fetches MIT-licensed `ThreatDefence/agentic-attack-detections` feeds (`ipv4.txt`, `user_agents.txt`, `artex-proxy-pool.csv`), validates non-empty HTTPS responses, filters private/loopback IPs, and writes a SHA-256-hashed `rules.d/*.json` bundle.
+   - `watchd sync-feeds`: fetches external HTTPS threat-intelligence IOC feeds (IPv4 indicators, offensive User-Agents, proxy pools), validates non-empty responses, filters private/loopback IPs, and writes a SHA-256-hashed `rules.d/*.json` bundle.
    - `watchd import-sigma`: pure-Go converter that walks a Sigma `.yml`/`.yaml` file or directory, compiles supported Linux/webserver/SSH/syslog rules (skipping Windows/cloud-only or `< 6`-char noisy patterns), and writes a SHA-256-hashed `rules.d/*.json` bundle.
    - `watchd gen-decoy`: creates a per-install randomized honey `.env` (`O_EXCL`, never overwrites) and prints matching `canary_keys` to stderr.
 5. **Production rule delivery and hot reload (`internal/rules/loader.go`):**
@@ -32,7 +32,7 @@
 
 - **Dead-man's-switch heartbeat:** When `self_defense.heartbeat_url` (or `-heartbeat-url`) is set, `watchd` sends an immediate startup ping and then ticks every `heartbeat_interval_seconds` (default `60` s, minimum `5` s) with redirects disabled and a `5` s timeout.
   - `heartbeat_method: "POST"` (default) posts JSON: `{"host","pid","version","ts","uptime_s","alerts_emitted"}`.
-  - `heartbeat_method: "GET"` sends an empty ping for Healthchecks.io / Uptime Kuma / Better Stack push monitors.
+  - `heartbeat_method: "GET"` sends an empty ping for external dead-man's-switch push monitors.
   - Setting `heartbeat_bearer_env` attaches `Authorization: Bearer <token>`, requires `https://` (except `localhost`/`127.0.0.1`), and fails loudly if the env var is unset. Error logs redact the endpoint to `scheme://host`.
 - **Shutdown and config tamper alerts (`WATCHD-TAMPER`):** Unexpected `SIGTERM` shutdowns (`alert_on_shutdown: true`) and runtime edits or deletions of `config.json` or `rules.d/*.json` (`watch_config_integrity: true`) emit `P0` `WATCHD-TAMPER`.
 - **Time-bounded maintenance mode:** Run `sudo touch /run/watchd/maintenance` before planned restarts or rule upgrades. The sentinel auto-expires after `maintenance_max_minutes` (default `60`).

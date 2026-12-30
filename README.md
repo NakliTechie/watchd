@@ -55,9 +55,9 @@ On `v1.3.0`, `100,000` combined Nginx access lines process in `0.68 s` user CPU 
 
 ## Continuous threat intelligence, decoys, and self-defense
 
-Incorporate new threat intelligence into production fleets without rebuilding binaries or restarting daemons. Sync live IOC feeds (`watchd sync-feeds`) or convert SigmaHQ YAML detections into hot-reloadable JSON bundles (`watchd import-sigma`), validate them in CI with `watchd validate`, and distribute them over HTTPS (`bundle_url`, polling every `30–300 s`) or `/etc/watchd/rules.d/` (`5 s` atomic hot-reload, or instant on `SIGHUP`). A single-pass combined RE2 pre-filter keeps evaluation fast as your rule library grows. Generate per-install randomized honey `.env` credentials paired with `canary_keys` using `watchd gen-decoy`.
+Incorporate new threat intelligence into production fleets without rebuilding binaries or restarting daemons. Sync live IOC feeds (`watchd sync-feeds`) or convert Sigma YAML detections into hot-reloadable JSON bundles (`watchd import-sigma`), validate them in CI with `watchd validate`, and distribute them over HTTPS (`bundle_url`, polling every `30–300 s`) or `/etc/watchd/rules.d/` (`5 s` atomic hot-reload, or instant on `SIGHUP`). A single-pass combined RE2 pre-filter keeps evaluation fast as your rule library grows. Generate per-install randomized honey `.env` credentials paired with `canary_keys` using `watchd gen-decoy`.
 
-Point `self_defense.heartbeat_url` at a `POST` JSON webhook or `GET` ping monitor (Healthchecks.io, Uptime Kuma) so missing heartbeats alert if `root` stops the daemon or blocks egress; see [Architecture](docs/ARCHITECTURE.md#self-defense-heartbeat-and-anti-tamper-internalhostmonselfdefensego) for the JSON block and time-bounded `/run/watchd/maintenance` sentinel.
+Point `self_defense.heartbeat_url` at a `POST` JSON webhook or `GET` ping monitor so missing heartbeats alert if `root` stops the daemon or blocks egress; see [Architecture](docs/ARCHITECTURE.md#self-defense-heartbeat-and-anti-tamper-internalhostmonselfdefensego) for the JSON block and time-bounded `/run/watchd/maintenance` sentinel.
 
 ## Multi-channel alerting
 
@@ -69,7 +69,7 @@ Route alerts by severity (`P0`, `P1`, `P2`) across Slack webhooks, SMTP or HTTP 
 watchd run        -config /etc/watchd/config.json -rules /etc/watchd/rules.d -silent  # 24x7 daemon (eBPF + /proc + logs)
 watchd scan       -file /path/to/access.log.gz -type nginx_access                     # offline log scan
 watchd hunt       -indicators indicators.json /var/log/                               # offline IOC hunt across files and archives
-watchd sync-feeds   -out /etc/watchd/rules.d/threatdefence.json                       # sync ThreatDefence MIT IOC feed bundle
+watchd sync-feeds   -out /etc/watchd/rules.d/ioc-feed.json                            # sync external IOC threat-intel feed bundle
 watchd import-sigma -in ./sigma-rules/linux -out /etc/watchd/rules.d/sigma.json       # convert Sigma YAML rules to rules.d bundle
 watchd gen-decoy    -out /var/www/app/.env.backup                                     # generate randomized honey .env and canary keys
 watchd validate   -config /etc/watchd/config.json -rules /etc/watchd/rules.d          # validate config and rule bundles
