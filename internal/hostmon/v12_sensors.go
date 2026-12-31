@@ -311,6 +311,11 @@ func (m *Monitor) ScanSystemPersistenceFIM(globs []string) {
 		}
 		for _, full := range matches {
 			if linfo, lerr := os.Lstat(full); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+				if target, rerr := os.Readlink(full); rerr == nil && strings.HasPrefix(full, "/etc/systemd/system/") {
+					if target == "/dev/null" || strings.HasPrefix(target, "/usr/lib/systemd/system/") || strings.HasPrefix(target, "/lib/systemd/system/") {
+						continue
+					}
+				}
 				m.disp.Emit(alert.Event{
 					RuleID:   "HOST-28",
 					Severity: "P0",

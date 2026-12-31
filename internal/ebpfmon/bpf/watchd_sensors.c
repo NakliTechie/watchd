@@ -318,6 +318,7 @@ int handle_socket(struct sys_enter_socket_ctx *ctx) {
 }
 
 // cgroup_skb/egress: in-kernel IOC IPv4 map lookup (always returns 1 = allow, passive sensor).
+// Note: cgroup_skb runs in softirq context where bpf_get_current_pid_tgid/comm are disallowed.
 SEC("cgroup_skb/egress")
 int handle_cgroup_egress(struct __sk_buff *skb) {
 	if (skb->family != AF_INET) {
@@ -333,7 +334,18 @@ int handle_cgroup_egress(struct __sk_buff *skb) {
 	__u32 dst = iph.daddr;
 	__u8 *hit = bpf_map_lookup_elem(&ioc_ipv4, &dst);
 	if (hit) {
-		emit_simple(EVENT_IOC_EGRESS, dst, (__u32)iph.protocol);
+		struct simple_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
+		if (!ev) {
+			count_drop();
+			return 1;
+		}
+		ev->kind = EVENT_IOC_EGRESS;
+		ev->pid = 0;
+		ev->uid = 0;
+		ev->arg0 = dst;
+		ev->arg1 = (__u32)iph.protocol;
+		ev->comm[0] = 'c'; ev->comm[1] = 'g'; ev->comm[2] = 'r'; ev->comm[3] = 'p'; ev->comm[4] = '\0';
+		bpf_ringbuf_submit(ev, 0);
 	}
 	return 1;
 }

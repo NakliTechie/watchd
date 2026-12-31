@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/atrium-solutions/watchd/internal/hostmon"
@@ -24,6 +26,13 @@ func Run(ctx context.Context, hm *hostmon.Monitor) error {
 	spec, err := LoadSpec()
 	if err != nil {
 		return fmt.Errorf("load bpf spec: %w", err)
+	}
+	// Strip BPF LSM programs before NewCollection when the running kernel does not have
+	// "bpf" enabled in /sys/kernel/security/lsm, so core tracepoints and cgroup_skb still load.
+	if !kernelSupportsBPFLSM() {
+		delete(spec.Programs, "handle_lsm_ptrace")
+		delete(spec.Programs, "handle_lsm_file_open")
+		delete(spec.Programs, "handle_lsm_socket_connect")
 	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
@@ -115,4 +124,17 @@ func Run(ctx context.Context, hm *hostmon.Monitor) error {
 		}
 		_ = DispatchRecord(hm, rec.RawSample, time.Now())
 	}
+}
+
+func kernelSupportsBPFLSM() bool {
+	b, err := os.ReadFile("/sys/kernel/security/lsm")
+	if err != nil {
+		return false
+	}
+	for _, tok := range strings.Split(strings.TrimSpace(string(b)), ",") {
+		if strings.TrimSpace(tok) == "bpf" {
+			return true
+		}
+	}
+	return false
 }
