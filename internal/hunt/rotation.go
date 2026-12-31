@@ -15,10 +15,13 @@ type WebEvent struct {
 	UA      string `json:"ua,omitempty"`
 }
 
-// RotationCampaign groups multiple IP addresses operated by one rotating/relaying attacker.
+// RotationCampaign groups multiple IP addresses operated by one rotating/relaying attacker
+// within a bounded time interval [StartTS, EndTS].
 type RotationCampaign struct {
 	IPs     []string `json:"ips"`
 	Reasons []string `json:"reasons"`
+	StartTS int64    `json:"start_ts,omitempty"`
+	EndTS   int64    `json:"end_ts,omitempty"`
 }
 
 func ipSubnet(raw string) string {
@@ -37,13 +40,20 @@ func ipSubnet(raw string) string {
 	return p.String()
 }
 
-// qualifyingWindowIPs returns only the IPs that actually participate in a sliding window
-// of at most windowSec seconds meeting both minDistinctSubnets and minDistinctIPs.
-// Observations outside every qualifying window are never joined.
-func qualifyingWindowIPs(evs []WebEvent, windowSec int64, minSubnets, minIPs int) []string {
+type windowCluster struct {
+	ips     map[string]bool
+	reasons map[string]bool
+	startTS int64
+	endTS   int64
+}
+
+// qualifyingSessionWindows returns separate qualifying time intervals where a shared session
+// appears across >= minSubnets distinct subnets and >= minIPs distinct IPs within windowSec.
+// Disjoint time periods are preserved as separate clusters rather than merged.
+func qualifyingSessionWindows(evs []WebEvent, windowSec int64, minSubnets, minIPs int) []windowCluster {
 	subnetCnt := make(map[string]int)
 	ipCnt := make(map[string]int)
-	qualifying := make(map[string]bool)
+	var clusters []windowCluster
 	lo := 0
 	for hi, e := range evs {
 		subnetCnt[ipSubnet(e.IP)]++
@@ -62,24 +72,105 @@ func qualifyingWindowIPs(evs []WebEvent, windowSec int64, minSubnets, minIPs int
 			lo++
 		}
 		if len(subnetCnt) >= minSubnets && len(ipCnt) >= minIPs {
-			for ip := range ipCnt {
-				qualifying[ip] = true
+			wStart, wEnd := evs[lo].TS, evs[hi].TS
+			if len(clusters) > 0 && wStart <= clusters[len(clusters)-1].endTS {
+				last := &clusters[len(clusters)-1]
+				if wEnd > last.endTS {
+					last.endTS = wEnd
+				}
+				for ip := range ipCnt {
+					last.ips[ip] = true
+				}
+			} else {
+				ips := make(map[string]bool, len(ipCnt))
+				for ip := range ipCnt {
+					ips[ip] = true
+				}
+				clusters = append(clusters, windowCluster{
+					ips:     ips,
+					reasons: map[string]bool{"shared_session_across_networks": true},
+					startTS: wStart,
+					endTS:   wEnd,
+				})
 			}
 		}
 	}
-	if len(qualifying) < minIPs {
-		return nil
-	}
-	out := make([]string, 0, len(qualifying))
-	for ip := range qualifying {
-		out = append(out, ip)
-	}
-	sort.Strings(out)
-	return out
+	return clusters
 }
 
-// DetectRotation joins rotating/relaying attacker IPs using Union-Find across shared session hashes,
-// shared JA4 TLS fingerprints with high error rates (>=50% 4xx/5xx), and block-and-resume relay handoffs.
+// qualifyingJA4Windows computes per-IP request counts (>=5) and error ratios (>=50% 4xx/5xx)
+// strictly inside each candidate sliding window [evs[lo].TS, evs[hi].TS], never globally across history.
+func qualifyingJA4Windows(evs []WebEvent, windowSec int64, minSubnets, minIPs int) []windowCluster {
+	type ipWinStats struct {
+		total int
+		errs  int
+	}
+	stats := make(map[string]*ipWinStats)
+	var clusters []windowCluster
+	lo := 0
+	for hi, e := range evs {
+		st := stats[e.IP]
+		if st == nil {
+			st = &ipWinStats{}
+			stats[e.IP] = st
+		}
+		st.total++
+		if e.Status >= 400 {
+			st.errs++
+		}
+		for evs[hi].TS-evs[lo].TS > windowSec {
+			old := evs[lo]
+			ost := stats[old.IP]
+			ost.total--
+			if old.Status >= 400 {
+				ost.errs--
+			}
+			if ost.total <= 0 {
+				delete(stats, old.IP)
+			}
+			lo++
+		}
+		// Evaluate qualifying error-heavy IPs strictly within this window.
+		qualSubnets := make(map[string]bool)
+		var qualIPs []string
+		for ip, s := range stats {
+			if s.total >= 5 && float64(s.errs)/float64(s.total) >= 0.5 {
+				qualIPs = append(qualIPs, ip)
+				qualSubnets[ipSubnet(ip)] = true
+			}
+		}
+		if len(qualSubnets) >= minSubnets && len(qualIPs) >= minIPs {
+			wStart, wEnd := evs[lo].TS, evs[hi].TS
+			if len(clusters) > 0 && wStart <= clusters[len(clusters)-1].endTS {
+				last := &clusters[len(clusters)-1]
+				if wEnd > last.endTS {
+					last.endTS = wEnd
+				}
+				for _, ip := range qualIPs {
+					last.ips[ip] = true
+				}
+			} else {
+				ips := make(map[string]bool, len(qualIPs))
+				for _, ip := range qualIPs {
+					ips[ip] = true
+				}
+				clusters = append(clusters, windowCluster{
+					ips:     ips,
+					reasons: map[string]bool{"shared_ja4_high_error_rotation": true},
+					startTS: wStart,
+					endTS:   wEnd,
+				})
+			}
+		}
+	}
+	return clusters
+}
+
+// DetectRotation groups rotating/relaying attacker IPs into time-bounded campaigns across:
+// 1. Shared session hashes across >=3 /24 networks and >=minIPs addresses within a window.
+// 2. Shared JA4 TLS fingerprints with window-local high error rates (>=5 reqs, >=50% 4xx/5xx).
+// 3. Block-and-resume relay handoffs (403/429 followed within relayGapSec by a fresh /24 IP with matching Session or JA4).
+// Separate time periods are never merged into one campaign.
 func DetectRotation(events []WebEvent, minIPs int, windowSec, relayGapSec int64) []RotationCampaign {
 	if minIPs <= 0 {
 		minIPs = 4
@@ -94,39 +185,6 @@ func DetectRotation(events []WebEvent, minIPs int, windowSec, relayGapSec int64)
 	copy(evs, events)
 	sort.Slice(evs, func(i, j int) bool { return evs[i].TS < evs[j].TS })
 
-	byIP := make(map[string][]WebEvent)
-	for _, e := range evs {
-		byIP[e.IP] = append(byIP[e.IP], e)
-	}
-
-	parent := make(map[string]string, len(byIP))
-	for ip := range byIP {
-		parent[ip] = ip
-	}
-	var find func(string) string
-	find = func(x string) string {
-		for parent[x] != x {
-			parent[x] = parent[parent[x]]
-			x = parent[x]
-		}
-		return x
-	}
-	why := make(map[string]map[string]bool)
-	join := func(ips []string, reason string) {
-		if len(ips) < 2 {
-			return
-		}
-		root := find(ips[0])
-		for _, ip := range ips {
-			if why[ip] == nil {
-				why[ip] = make(map[string]bool)
-			}
-			why[ip][reason] = true
-			parent[find(ip)] = root
-		}
-	}
-
-	// 1. Shared session hash across >=3 /24 networks and >=minIPs addresses within a qualifying window.
 	sessGroups := make(map[string][]WebEvent)
 	ja4Groups := make(map[string][]WebEvent)
 	for _, e := range evs {
@@ -137,96 +195,125 @@ func DetectRotation(events []WebEvent, minIPs int, windowSec, relayGapSec int64)
 			ja4Groups[e.JA4] = append(ja4Groups[e.JA4], e)
 		}
 	}
+
+	var rawClusters []windowCluster
+
+	// 1. Shared session across networks (per qualifying window).
 	for _, g := range sessGroups {
-		if ips := qualifyingWindowIPs(g, windowSec, 3, minIPs); len(ips) >= minIPs {
-			join(ips, "shared_session_across_networks")
-		}
+		rawClusters = append(rawClusters, qualifyingSessionWindows(g, windowSec, 3, minIPs)...)
 	}
 
-	// 2. Shared JA4 fingerprint among error-heavy clients (>=5 reqs, >=50% 4xx/5xx) within a qualifying window.
-	badIPs := make(map[string]bool)
-	for ip, list := range byIP {
-		if len(list) < 5 {
-			continue
-		}
-		errs := 0
-		for _, e := range list {
-			if e.Status >= 400 {
-				errs++
-			}
-		}
-		if float64(errs)/float64(len(list)) >= 0.5 {
-			badIPs[ip] = true
-		}
-	}
+	// 2. Shared JA4 high-error rotation (error ratio computed strictly inside each candidate window).
 	for _, g := range ja4Groups {
-		var filtered []WebEvent
-		for _, e := range g {
-			if badIPs[e.IP] {
-				filtered = append(filtered, e)
-			}
-		}
-		if ips := qualifyingWindowIPs(filtered, windowSec, minIPs, minIPs); len(ips) >= minIPs {
-			join(ips, "shared_ja4_high_error_rotation")
-		}
+		rawClusters = append(rawClusters, qualifyingJA4Windows(g, windowSec, minIPs, minIPs)...)
 	}
 
-	// 3. Block-and-resume relay handoff: IP A ends on 403/429 and a fresh IP B from a different /24
-	// resumes within relayGapSec with matching Session or JA4 (never bare User-Agent alone).
-	type ipSpan struct {
-		ip          string
-		first, last WebEvent
-	}
-	spans := make([]ipSpan, 0, len(byIP))
-	for ip, list := range byIP {
-		spans = append(spans, ipSpan{ip: ip, first: list[0], last: list[len(list)-1]})
-	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i].first.TS < spans[j].first.TS })
-	for i := 0; i < len(spans); i++ {
-		a := spans[i]
-		if a.last.Status != 403 && a.last.Status != 429 {
+	// 3. Block-and-resume relay handoff: event-level 403/429 on IP A followed within relayGapSec
+	// by IP B from a different /24 with matching Session or JA4 (never bare User-Agent alone).
+	seenRelay := make(map[string]bool)
+	for i := 0; i < len(evs); i++ {
+		a := evs[i]
+		if a.Status != 403 && a.Status != 429 {
 			continue
 		}
-		for j := i + 1; j < len(spans); j++ {
-			b := spans[j]
-			gap := b.first.TS - a.last.TS
-			if gap < 0 || gap > relayGapSec {
+		if a.Session == "" && a.JA4 == "" {
+			continue
+		}
+		subA := ipSubnet(a.IP)
+		for j := i + 1; j < len(evs); j++ {
+			b := evs[j]
+			gap := b.TS - a.TS
+			if gap > relayGapSec {
+				break
+			}
+			if b.IP == a.IP || ipSubnet(b.IP) == subA {
 				continue
 			}
-			if ipSubnet(a.ip) == ipSubnet(b.ip) {
-				continue
-			}
-			sameStrongSig := (a.last.Session != "" && a.last.Session == b.first.Session) ||
-				(a.last.JA4 != "" && a.last.JA4 == b.first.JA4)
+			sameStrongSig := (a.Session != "" && a.Session == b.Session) ||
+				(a.JA4 != "" && a.JA4 == b.JA4)
 			if sameStrongSig {
-				join([]string{a.ip, b.ip}, "blocked_ip_relay_handoff")
+				pairKey := a.IP + "|" + b.IP + "|" + string(rune(a.TS/relayGapSec))
+				if !seenRelay[pairKey] {
+					seenRelay[pairKey] = true
+					rawClusters = append(rawClusters, windowCluster{
+						ips:     map[string]bool{a.IP: true, b.IP: true},
+						reasons: map[string]bool{"blocked_ip_relay_handoff": true},
+						startTS: a.TS,
+						endTS:   b.TS,
+					})
+				}
 				break
 			}
 		}
 	}
 
-	// Collect connected components with at least one reason
-	comps := make(map[string][]string)
-	for ip := range why {
-		r := find(ip)
-		comps[r] = append(comps[r], ip)
+	if len(rawClusters) == 0 {
+		return nil
 	}
-	var out []RotationCampaign
-	for _, ips := range comps {
-		sort.Strings(ips)
-		rset := make(map[string]bool)
-		for _, ip := range ips {
-			for r := range why[ip] {
-				rset[r] = true
+
+	// Merge clusters ONLY when they share at least one IP AND their time intervals overlap.
+	sort.Slice(rawClusters, func(i, j int) bool { return rawClusters[i].startTS < rawClusters[j].startTS })
+	var merged []windowCluster
+	for _, c := range rawClusters {
+		joined := false
+		for idx := range merged {
+			m := &merged[idx]
+			if c.startTS > m.endTS || m.startTS > c.endTS {
+				continue
+			}
+			sharesIP := false
+			for ip := range c.ips {
+				if m.ips[ip] {
+					sharesIP = true
+					break
+				}
+			}
+			if sharesIP {
+				for ip := range c.ips {
+					m.ips[ip] = true
+				}
+				for r := range c.reasons {
+					m.reasons[r] = true
+				}
+				if c.startTS < m.startTS {
+					m.startTS = c.startTS
+				}
+				if c.endTS > m.endTS {
+					m.endTS = c.endTS
+				}
+				joined = true
+				break
 			}
 		}
-		reasons := make([]string, 0, len(rset))
-		for r := range rset {
+		if !joined {
+			merged = append(merged, c)
+		}
+	}
+
+	out := make([]RotationCampaign, 0, len(merged))
+	for _, m := range merged {
+		ips := make([]string, 0, len(m.ips))
+		for ip := range m.ips {
+			ips = append(ips, ip)
+		}
+		sort.Strings(ips)
+		reasons := make([]string, 0, len(m.reasons))
+		for r := range m.reasons {
 			reasons = append(reasons, r)
 		}
 		sort.Strings(reasons)
-		out = append(out, RotationCampaign{IPs: ips, Reasons: reasons})
+		out = append(out, RotationCampaign{
+			IPs:     ips,
+			Reasons: reasons,
+			StartTS: m.startTS,
+			EndTS:   m.endTS,
+		})
 	}
-	sort.Slice(out, func(i, j int) bool { return len(out[i].IPs) > len(out[j].IPs) })
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i].IPs) != len(out[j].IPs) {
+			return len(out[i].IPs) > len(out[j].IPs)
+		}
+		return out[i].StartTS < out[j].StartTS
+	})
 	return out
 }

@@ -182,7 +182,7 @@ func TestExtensiveStressMixedWorkload(t *testing.T) {
 		t.Fatalf("expected all hostile classes detected during 100k concurrent stress run")
 	}
 	eng.mu.Lock()
-	tacticMapLen := len(eng.ipTactics)
+	tacticMapLen := eng.ipTactics.len()
 	eng.mu.Unlock()
 	if tacticMapLen > cfg.Thresholds.MaxWindowMapEntries {
 		t.Fatalf("ipTactics exceeded MaxWindowMapEntries: %d > %d", tacticMapLen, cfg.Thresholds.MaxWindowMapEntries)

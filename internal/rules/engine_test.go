@@ -440,7 +440,8 @@ func TestWindowSetParityExpiryRefreshAndCompaction(t *testing.T) {
 		}
 	}
 	eng.mu.Lock()
-	nodeCount := len(eng.sprayAccts["hot"].entries)
+	hotWS, _ := eng.sprayAccts.get("hot")
+	nodeCount := len(hotWS.entries)
 	eng.mu.Unlock()
 	if nodeCount != 1 {
 		t.Fatalf("expected 1 tracked node, got %d", nodeCount)

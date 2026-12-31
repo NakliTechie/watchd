@@ -70,14 +70,13 @@ func (m *Monitor) UnknownDirConnsCount() int64 {
 
 // DispatchEBPFExec routes a kernel sys_enter_execve event through the same hostmon feature
 // toggles used by /proc polling, ensuring config parity between polling and eBPF paths.
+// Because sys_enter_execve observes syscall entry (not completion), alerts carry Outcome="attempted".
 func (m *Monitor) DispatchEBPFExec(pid, comm, parentComm, filename, cmdline string) {
-	if m.cfg.WatchAgenticProcs || m.cfg.WatchLocalLLMServers {
-		if m.cfg.WatchAgenticProcs {
-			m.EvaluateAgenticProcess(pid, comm, cmdline, "")
-		} else if m.cfg.WatchLocalLLMServers {
-			m.evaluateLocalLLMOnly(pid, comm, cmdline)
-		}
-		m.EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdline)
+	if m.cfg.WatchAgenticProcs {
+		m.EvaluateAgenticProcessWithOutcome(pid, comm, cmdline, "", "attempted")
+		m.EvaluateV12ExecProcessWithOutcome(pid, comm, parentComm, filename, cmdline, "attempted")
+	} else if m.cfg.WatchLocalLLMServers {
+		m.evaluateLocalLLMOnly(pid, comm, cmdline)
 	}
 	if m.cfg.WatchCloudExfil {
 		m.EvaluateCloudExfilProcess(pid, comm, cmdline, filename, "")
@@ -88,8 +87,9 @@ func (m *Monitor) DispatchEBPFExec(pid, comm, parentComm, filename, cmdline stri
 }
 
 // DispatchEBPFConnect routes a kernel sys_enter_connect event through hostmon feature toggles.
+// Individual detector switches (WatchCloudMetadata, WatchAgenticProcs) are enforced inside EvaluateOutboundConnectWithOutcome.
 func (m *Monitor) DispatchEBPFConnect(pid, comm, remIP string, remPort int, now time.Time) {
-	if m.cfg.WatchAgenticProcs || m.cfg.WatchCloudMetadata || m.cfg.WatchExternalTCP {
+	if m.cfg.WatchAgenticProcs || m.cfg.WatchCloudMetadata {
 		m.EvaluateOutboundConnectWithOutcome(pid, comm, remIP, remPort, now, "attempted")
 	}
 }
@@ -97,16 +97,20 @@ func (m *Monitor) DispatchEBPFConnect(pid, comm, remIP string, remPort int, now 
 // DispatchEBPFKernelEvent routes a low-frequency kernel syscall or LSM event through hostmon feature toggles.
 func (m *Monitor) DispatchEBPFKernelEvent(kind uint32, pid, comm string, arg0, arg1 uint32, now time.Time) {
 	switch kind {
-	case 3, 4, 5, 6, 8, 9: // finit_module, bpf, ptrace, raw_socket, lsm_ptrace, lsm_file_open
-		if m.cfg.WatchAgenticProcs || m.cfg.WatchLocalLLMServers || m.cfg.WatchKernelNetForwarding || m.cfg.WatchSystemFIM {
+	case 3, 4, 5, 6, 8: // finit_module, bpf, ptrace, raw_socket, lsm_ptrace
+		if m.cfg.WatchAgenticProcs || m.cfg.WatchKernelNetForwarding {
+			m.EvaluateKernelEvent(kind, pid, comm, arg0, arg1)
+		}
+	case 9: // lsm_file_open (HOST-37 heuristic telemetry)
+		if m.cfg.WatchAgenticProcs || m.cfg.WatchSystemFIM {
 			m.EvaluateKernelEvent(kind, pid, comm, arg0, arg1)
 		}
 	case 7: // cgroup_skb/egress IOC match
-		if m.cfg.WatchExternalTCP || m.cfg.WatchAgenticProcs {
+		if m.cfg.WatchExternalTCP {
 			m.EvaluateKernelEvent(kind, pid, comm, arg0, arg1)
 		}
 	case 10: // lsm/socket_connect
-		if m.cfg.WatchExternalTCP || m.cfg.WatchAgenticProcs || m.cfg.WatchCloudMetadata {
+		if m.cfg.WatchAgenticProcs || m.cfg.WatchCloudMetadata {
 			ip := fmt.Sprintf("%d.%d.%d.%d", byte(arg0), byte(arg0>>8), byte(arg0>>16), byte(arg0>>24))
 			m.EvaluateOutboundConnectWithOutcome(pid, comm, ip, int(arg1), now, "attempted")
 		}
@@ -162,12 +166,16 @@ func (m *Monitor) runIntegrityChecks() {
 	if m.cfg.WatchCloudMetadata {
 		m.scanCloudMetadataSnap("/proc", snap)
 	}
-	if m.cfg.WatchAgenticProcs || m.cfg.WatchLocalLLMServers {
+	if m.cfg.WatchAgenticProcs {
 		m.scanAgenticProcsSnap("/proc", snap)
 		m.ScanV12ProcsSnap("/proc", snap)
-	}
-	if m.cfg.WatchAgenticProcs {
 		m.ScanProcSocketAnomalies("/proc", time.Now())
+	} else if m.cfg.WatchLocalLLMServers {
+		for _, p := range snap {
+			if p.cmdline != "" {
+				m.evaluateLocalLLMOnly(p.pid, p.comm, p.cmdline)
+			}
+		}
 	}
 	if m.cfg.WatchCloudExfil {
 		m.scanCloudExfilProcsSnap("/proc", snap)

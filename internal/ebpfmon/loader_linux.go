@@ -147,11 +147,18 @@ func RunWithOptions(ctx context.Context, hm *hostmon.Monitor, opts RunOptions) e
 
 	health.SetActive(true, "", "")
 
-	// Background goroutine: close reader on ctx cancel, reconcile IOC reloads, and poll ringbuf_drops.
+	// Background goroutine: close reader on ctx cancel, reconcile IOC reloads, and poll ringbuf drops.
+	// Wait for the background goroutine to exit BEFORE deferred coll.Close() runs.
 	done := make(chan struct{})
-	defer close(done)
+	bgDone := make(chan struct{})
+	defer func() {
+		close(done)
+		<-bgDone
+	}()
 	go func() {
+		defer close(bgDone)
 		dropsMap := coll.Maps["ringbuf_drops"]
+		dropsByTypeMap := coll.Maps["ringbuf_drops_by_type"]
 		tk := time.NewTicker(5 * time.Second)
 		defer tk.Stop()
 		for {
@@ -170,6 +177,17 @@ func RunWithOptions(ctx context.Context, hm *hostmon.Monitor, opts RunOptions) e
 					if err := dropsMap.Lookup(&k, &drops); err == nil {
 						health.SetRingbufDrops(drops)
 					}
+				}
+				if dropsByTypeMap != nil {
+					byType := make(map[string]uint64)
+					for kind := EventKindExec; kind <= EventKindLSMSocketConnect; kind++ {
+						k := kind
+						var cnt uint64
+						if err := dropsByTypeMap.Lookup(&k, &cnt); err == nil && cnt > 0 {
+							byType[EventKindName(kind)] = cnt
+						}
+					}
+					health.SetRingbufDropsByType(byType)
 				}
 			}
 		}

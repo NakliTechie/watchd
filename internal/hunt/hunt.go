@@ -36,16 +36,23 @@ type Hit struct {
 	LastSeen       string `json:"last_seen,omitempty"`
 }
 
+// IncompleteFile records a file that encountered a mid-scan error after partial reading.
+type IncompleteFile struct {
+	File  string `json:"file"`
+	Error string `json:"error"`
+}
+
 // Report is the privacy-preserving output of an offline hunt run.
 type Report struct {
-	ScannedAt    string   `json:"scanned_at"`
-	FilesRead    int      `json:"files_read"`
-	PrimaryHits  int      `json:"primary_hits"`
-	ContextHits  int      `json:"context_hits"`
-	EmbeddedOnly int      `json:"embedded_only"`
-	NotRead      []string `json:"not_read"`
-	Hits         []Hit    `json:"hits"`
-	ExitCode     int      `json:"exit_code"`
+	ScannedAt    string           `json:"scanned_at"`
+	FilesRead    int              `json:"files_read"`
+	PrimaryHits  int              `json:"primary_hits"`
+	ContextHits  int              `json:"context_hits"`
+	EmbeddedOnly int              `json:"embedded_only"`
+	NotRead      []string         `json:"not_read"`
+	Incomplete   []IncompleteFile `json:"incomplete,omitempty"`
+	Hits         []Hit            `json:"hits"`
+	ExitCode     int              `json:"exit_code"`
 }
 
 // LoadIndicators reads IOC JSON (array or {"indicators": [...]}) or CSV files.
@@ -227,23 +234,9 @@ func Run(targets []string, indicators []Indicator) Report {
 				}
 			}
 		}
-		if err := sc.Err(); err != nil {
-			return err
-		}
+		scanErr := sc.Err()
 
-		fileHash := hex.EncodeToString(hasher.Sum(nil))
-		for _, ind := range indicators {
-			if ind.Kind == "sha256" && strings.EqualFold(fileHash, ind.Value) {
-				rep.Hits = append(rep.Hits, Hit{
-					Indicator:      ind.Value,
-					Tier:           ind.Tier,
-					Classification: ind.Tier,
-					File:           displayName,
-					Count:          1,
-				})
-			}
-		}
-
+		// Always preserve accumulated indicator matches even when a mid-file scanner error occurs.
 		for i, a := range perInd {
 			ind := indicators[i]
 			if a.boundary > 0 {
@@ -265,6 +258,28 @@ func Run(targets []string, indicators []Indicator) Report {
 					Count:          a.embedded,
 					FirstSeen:      a.firstTS,
 					LastSeen:       a.lastTS,
+				})
+			}
+		}
+
+		if scanErr != nil {
+			rep.Incomplete = append(rep.Incomplete, IncompleteFile{
+				File:  displayName,
+				Error: scanErr.Error(),
+			})
+			return scanErr
+		}
+
+		// Only evaluate full-file SHA-256 indicators when the entire stream was read completely.
+		fileHash := hex.EncodeToString(hasher.Sum(nil))
+		for _, ind := range indicators {
+			if ind.Kind == "sha256" && strings.EqualFold(fileHash, ind.Value) {
+				rep.Hits = append(rep.Hits, Hit{
+					Indicator:      ind.Value,
+					Tier:           ind.Tier,
+					Classification: ind.Tier,
+					File:           displayName,
+					Count:          1,
 				})
 			}
 		}
@@ -399,7 +414,7 @@ func Run(targets []string, indicators []Indicator) Report {
 	switch {
 	case rep.PrimaryHits > 0:
 		rep.ExitCode = 1
-	case len(rep.NotRead) > 0:
+	case len(rep.NotRead) > 0 || len(rep.Incomplete) > 0:
 		rep.ExitCode = 3
 	default:
 		rep.ExitCode = 0

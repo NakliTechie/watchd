@@ -26,6 +26,8 @@ type GatewayHit struct {
 	Line           int               `json:"line"`
 	Level          string            `json:"level"` // high | medium
 	Signals        []string          `json:"signals"`
+	DeclaredTools  []string          `json:"declared_tools,omitempty"`
+	InvokedTools   []string          `json:"invoked_tools,omitempty"`
 	Identity       map[string]string `json:"identity"`
 	ClientIdentity map[string]string `json:"client_identity,omitempty"`
 }
@@ -62,33 +64,38 @@ func collectToolFromItem(item any, out map[string]bool) {
 	}
 }
 
-// collectScopedToolNames extracts tool/function names ONLY from recognized LLM gateway tool
-// declaration and invocation fields (tools, functions, tool_calls, function_call, messages, choices),
+// collectScopedToolNames separates declared tools (tools, functions) from observed tool
+// invocations (tool_calls, function_call, messages[].tool_calls, choices[].message.tool_calls),
 // preventing unrelated JSON objects with a "name" field from causing false positives.
-func collectScopedToolNames(obj map[string]any, out map[string]bool) {
+func collectScopedToolNames(obj map[string]any, declared, invoked map[string]bool) {
 	if obj == nil {
 		return
 	}
-	for _, listKey := range []string{"tools", "functions", "tool_calls"} {
+	for _, listKey := range []string{"tools", "functions"} {
 		if list, ok := obj[listKey].([]any); ok {
 			for _, item := range list {
-				collectToolFromItem(item, out)
+				collectToolFromItem(item, declared)
 			}
 		}
 	}
+	if list, ok := obj["tool_calls"].([]any); ok {
+		for _, item := range list {
+			collectToolFromItem(item, invoked)
+		}
+	}
 	if fc, ok := obj["function_call"].(map[string]any); ok {
-		collectToolFromItem(fc, out)
+		collectToolFromItem(fc, invoked)
 	}
 	if msgs, ok := obj["messages"].([]any); ok {
 		for _, m := range msgs {
 			if mm, ok := m.(map[string]any); ok {
 				if tcs, ok := mm["tool_calls"].([]any); ok {
 					for _, tc := range tcs {
-						collectToolFromItem(tc, out)
+						collectToolFromItem(tc, invoked)
 					}
 				}
 				if fc, ok := mm["function_call"].(map[string]any); ok {
-					collectToolFromItem(fc, out)
+					collectToolFromItem(fc, invoked)
 				}
 			}
 		}
@@ -99,7 +106,7 @@ func collectScopedToolNames(obj map[string]any, out map[string]bool) {
 				if msg, ok := cm["message"].(map[string]any); ok {
 					if tcs, ok := msg["tool_calls"].([]any); ok {
 						for _, tc := range tcs {
-							collectToolFromItem(tc, out)
+							collectToolFromItem(tc, invoked)
 						}
 					}
 				}
@@ -107,10 +114,10 @@ func collectScopedToolNames(obj map[string]any, out map[string]bool) {
 		}
 	}
 	if req, ok := obj["request"].(map[string]any); ok {
-		collectScopedToolNames(req, out)
+		collectScopedToolNames(req, declared, invoked)
 	}
 	if resp, ok := obj["response"].(map[string]any); ok {
-		collectScopedToolNames(resp, out)
+		collectScopedToolNames(resp, declared, invoked)
 	}
 }
 
@@ -178,18 +185,40 @@ func HuntLLMGateway(r io.Reader) LLMGatewayReport {
 			rep.InvalidLines++
 			continue
 		}
-		names := make(map[string]bool)
-		collectScopedToolNames(obj, names)
-		var matchedTools []string
-		for n := range names {
+		declared := make(map[string]bool)
+		invoked := make(map[string]bool)
+		collectScopedToolNames(obj, declared, invoked)
+
+		var matchedDeclared, matchedInvoked []string
+		matchedAll := make(map[string]bool)
+		for n := range declared {
 			if agenticToolNames[n] {
-				matchedTools = append(matchedTools, n)
+				matchedDeclared = append(matchedDeclared, n)
+				matchedAll[n] = true
 			}
+		}
+		for n := range invoked {
+			if agenticToolNames[n] {
+				matchedInvoked = append(matchedInvoked, n)
+				matchedAll[n] = true
+			}
+		}
+		sort.Strings(matchedDeclared)
+		sort.Strings(matchedInvoked)
+		var matchedTools []string
+		for n := range matchedAll {
+			matchedTools = append(matchedTools, n)
 		}
 		sort.Strings(matchedTools)
 
 		var signals []string
-		if len(matchedTools) >= 3 {
+		if len(matchedInvoked) >= 3 {
+			signals = append(signals, "invoked_tools: "+strings.Join(matchedInvoked, ", "))
+		}
+		if len(matchedDeclared) >= 3 {
+			signals = append(signals, "declared_tools: "+strings.Join(matchedDeclared, ", "))
+		}
+		if len(signals) == 0 && len(matchedTools) >= 3 {
 			signals = append(signals, "tools: "+strings.Join(matchedTools, ", "))
 		}
 		if m := reStrongAgentMarker.FindString(raw); m != "" {
@@ -211,6 +240,8 @@ func HuntLLMGateway(r io.Reader) LLMGatewayReport {
 				Line:           lineNo,
 				Level:          level,
 				Signals:        signals,
+				DeclaredTools:  matchedDeclared,
+				InvokedTools:   matchedInvoked,
 				Identity:       authID,
 				ClientIdentity: clientID,
 			})

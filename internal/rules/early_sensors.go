@@ -187,12 +187,12 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 	if rawQuery != "" && (status == "401" || status == "403" || status == "429") {
 		if um := reUserIDParam.FindStringSubmatch(decodedPath); um != nil {
 			uid := strings.ToLower(um[1])
-			count := e.trackRateSlice(e.nginxUserFails, uid, 5*time.Minute, eventTime)
+			count, admitted := e.trackRateSlice(e.nginxUserFails, uid, 5*time.Minute, eventTime)
 			thresh := e.cfg.Thresholds.SSHAuthFailsPer5m
 			if thresh <= 0 {
 				thresh = 15
 			}
-			if count >= thresh {
+			if admitted && count >= thresh {
 				bfMeta := baseMeta()
 				bfMeta["user_id"] = alert.MaskSecret(uid)
 				e.disp.Emit(alert.Event{
@@ -271,12 +271,12 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 
 	// Per-IP 4xx/5xx burst detector (bounded 1m time-bucket counter; zero work on 2xx/3xx)
 	if len(status) == 3 && (status[0] == '4' || status[0] == '5') {
-		count := e.trackRateSlice(e.nginx4xxTimes, ip, 1*time.Minute, eventTime)
+		count, admitted := e.trackRateSlice(e.nginx4xxTimes, ip, 1*time.Minute, eventTime)
 		thresh := e.cfg.Thresholds.Nginx4xxBurstPerMin
 		if thresh <= 0 {
 			thresh = 30
 		}
-		if count >= thresh {
+		if admitted && count >= thresh {
 			e.disp.Emit(alert.Event{
 				RuleID:   "NGINX-4XX-BURST",
 				Severity: "P1",
@@ -339,7 +339,8 @@ func (e *Engine) recordTactic(ip, tactic string, now time.Time) {
 
 // recordTacticsObservation commits all tactics matched by a single request under one observation ID.
 // Multi-tactic escalation (CORR-MULTI-TACTIC) requires >= 3 distinct tactics across >= 3 independent
-// observations so a single request matching overlapping signatures cannot self-escalate.
+// observations so a single request matching overlapping signatures cannot self-escalate, while
+// repeating a tactic in a later request preserves earlier independent observations.
 func (e *Engine) recordTacticsObservation(ip string, tactics []string, now time.Time) {
 	if ip == "" || len(tactics) == 0 {
 		return
@@ -348,44 +349,44 @@ func (e *Engine) recordTacticsObservation(ip string, tactics []string, now time.
 	cutoff := now.Add(-15 * time.Minute)
 
 	e.mu.Lock()
-	ws := e.ipTactics[ip]
-	if ws == nil {
-		if len(e.ipTactics) >= e.maxMapSize {
-			pruneOuterMap(e.ipTactics, cutoff)
-			if len(e.ipTactics) >= e.maxMapSize {
-				e.admissionRejections.Add(1)
-				e.mu.Unlock()
-				return
-			}
-		}
-		ws = newWindowSet()
-		e.ipTactics[ip] = ws
+	ts, ok := e.ipTactics.get(ip)
+	if !ok {
+		ts = newTacticState()
+		e.ipTactics.put(ip, ts, e.maxMapSize)
 	}
-	ws.prune(cutoff)
+	ts.prune(cutoff)
+	if now.After(ts.lastSeen) {
+		ts.lastSeen = now
+	}
 	for _, t := range tactics {
 		if t != "" {
-			ws.touchObs(t, now, obsID)
+			ts.tactics.touch(t, now)
 		}
 	}
-	count := len(ws.entries)
-	distinctObs := make(map[uint64]bool, count)
+	if !now.Before(cutoff) {
+		ts.obs = append(ts.obs, tacticObs{id: obsID, ts: now})
+		if len(ts.obs) > 64 {
+			ts.obs = ts.obs[len(ts.obs)-64:]
+		}
+	}
+	count := len(ts.tactics.entries)
+	distinctObsCount := len(ts.obs)
 	var tacticNames []string
-	if count >= 3 {
+	if count >= 3 && distinctObsCount >= 3 {
 		tacticNames = make([]string, 0, count)
-		for k, node := range ws.entries {
+		for k := range ts.tactics.entries {
 			tacticNames = append(tacticNames, k)
-			distinctObs[node.obsID] = true
 		}
 		sort.Strings(tacticNames)
 	}
 	e.mu.Unlock()
 
-	if count >= 3 && len(distinctObs) >= 3 {
+	if count >= 3 && distinctObsCount >= 3 {
 		e.disp.Emit(alert.Event{
 			RuleID:   "CORR-MULTI-TACTIC",
 			Severity: "P0",
 			Title:    fmt.Sprintf("Multi-tactic attack sequence (%d distinct tactics in 15m) from %s", count, ip),
-			Details:  fmt.Sprintf("ip=%s tactics=%s observations=%d", ip, strings.Join(tacticNames, ","), len(distinctObs)),
+			Details:  fmt.Sprintf("ip=%s tactics=%s observations=%d", ip, strings.Join(tacticNames, ","), distinctObsCount),
 			DedupKey: "corr-multi|" + ip,
 			Meta:     map[string]string{"ip": ip, "tactics": strings.Join(tacticNames, ",")},
 		})
@@ -402,13 +403,13 @@ func (e *Engine) hasPriorTacticAt(ip string, now time.Time) bool {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	ws := e.ipTactics[ip]
-	if ws == nil {
+	ts, ok := e.ipTactics.get(ip)
+	if !ok {
 		return false
 	}
-	ws.prune(now.Add(-15 * time.Minute))
-	if len(ws.entries) == 0 {
-		delete(e.ipTactics, ip)
+	ts.prune(now.Add(-15 * time.Minute))
+	if len(ts.tactics.entries) == 0 {
+		e.ipTactics.delete(ip)
 		return false
 	}
 	return true
@@ -422,15 +423,8 @@ func (e *Engine) recordAuthFailureRhythm(ip, source string, now time.Time) {
 	}
 	cutoff := now.Add(-10 * time.Minute)
 	e.mu.Lock()
-	if len(e.rhythmFails) >= e.maxMapSize && e.rhythmFails[ip] == nil {
-		pruneTimeSlices(e.rhythmFails, cutoff)
-		if len(e.rhythmFails) >= e.maxMapSize {
-			e.admissionRejections.Add(1)
-			e.mu.Unlock()
-			return
-		}
-	}
-	times := append(e.rhythmFails[ip], now)
+	existing, _ := e.rhythmFails.get(ip)
+	times := append(existing, now)
 	kept := times[:0]
 	for _, t := range times {
 		if !t.Before(cutoff) {
@@ -441,11 +435,11 @@ func (e *Engine) recordAuthFailureRhythm(ip, source string, now time.Time) {
 		kept = kept[len(kept)-32:]
 	}
 	if len(kept) == 0 {
-		delete(e.rhythmFails, ip)
+		e.rhythmFails.delete(ip)
 		e.mu.Unlock()
 		return
 	}
-	e.rhythmFails[ip] = kept
+	e.rhythmFails.put(ip, kept, e.maxMapSize)
 	var snapshot []time.Time
 	if len(kept) >= 6 {
 		snapshot = append([]time.Time(nil), kept...)

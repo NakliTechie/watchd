@@ -19,13 +19,29 @@ const MaxLineBytes = 4 * 1024 * 1024
 const (
 	fingerprintWindowBytes = 64
 	rotationDrainGrace     = 2 * time.Second
+	defaultMaxBytesPerPoll = 8 * 1024 * 1024
+	defaultMaxLinesPerPoll = 4096
 )
 
-var globalOversizedLines atomic.Int64
+var (
+	globalOversizedLines    atomic.Int64
+	globalDrainingEvictions atomic.Int64
+	globalTruncatedLines    atomic.Int64
+)
 
 // OversizedLinesCount returns the total number of live log lines discarded for exceeding MaxLineBytes.
 func OversizedLinesCount() int64 {
 	return globalOversizedLines.Load()
+}
+
+// DrainingEvictionsCount returns the number of rotated descriptors evicted early due to draining queue saturation.
+func DrainingEvictionsCount() int64 {
+	return globalDrainingEvictions.Load()
+}
+
+// TruncatedLinesCount returns the number of trailing unterminated or oversized partial records closed on rotation drain expiry/eviction.
+func TruncatedLinesCount() int64 {
+	return globalTruncatedLines.Load()
 }
 
 // TailOptions configures optional diagnostics and timing for TailWithOptions.
@@ -33,6 +49,8 @@ type TailOptions struct {
 	PollInterval    time.Duration
 	DrainGrace      time.Duration
 	MaxLineBytes    int
+	MaxBytesPerPoll int
+	MaxLinesPerPoll int
 	OnOversizedLine func(path string, droppedBytes int)
 }
 
@@ -74,6 +92,7 @@ type fdStream struct {
 	fpOffset       int64
 	fpBytes        []byte
 	drainUntil     time.Time
+	lastWriteAt    time.Time
 }
 
 func (s *fdStream) close() {
@@ -83,7 +102,29 @@ func (s *fdStream) close() {
 	}
 }
 
-func (s *fdStream) updateFingerprint() {
+// recordConsumedBytes updates the 64-byte fingerprint directly from bytes actually consumed
+// by the reader, never by re-reading the file after callbacks (preventing copy-truncate races).
+func (s *fdStream) recordConsumedBytes(chunk []byte) {
+	if len(chunk) == 0 {
+		return
+	}
+	if len(chunk) >= fingerprintWindowBytes {
+		tail := chunk[len(chunk)-fingerprintWindowBytes:]
+		s.fpBytes = append(s.fpBytes[:0], tail...)
+	} else {
+		combined := len(s.fpBytes) + len(chunk)
+		if combined > fingerprintWindowBytes {
+			drop := combined - fingerprintWindowBytes
+			copy(s.fpBytes, s.fpBytes[drop:])
+			s.fpBytes = s.fpBytes[:len(s.fpBytes)-drop]
+		}
+		s.fpBytes = append(s.fpBytes, chunk...)
+	}
+	s.fpOffset = s.offset - int64(len(s.fpBytes))
+}
+
+// initFingerprintFromFile seeds the fingerprint ONLY when opening a file directly at EOF.
+func (s *fdStream) initFingerprintFromFile() {
 	if s.f == nil || s.offset <= 0 {
 		s.fpOffset = 0
 		s.fpBytes = nil
@@ -134,18 +175,33 @@ func (s *fdStream) resetToStart() bool {
 	return true
 }
 
-func (s *fdStream) readAvailable(ctx context.Context, path string, maxBytes int, onLine func(string), onOversized func(string, int)) int {
+func (s *fdStream) readAvailable(ctx context.Context, path string, maxLineBytes, maxBytesPerPoll, maxLinesPerPoll int, onLine func(string), onOversized func(string, int)) int {
 	if s == nil || s.reader == nil {
 		return 0
 	}
 	linesRead := 0
+	bytesRead := 0
 	for {
 		if ctx.Err() != nil {
 			return linesRead
 		}
+		if (maxBytesPerPoll > 0 && bytesRead >= maxBytesPerPoll) || (maxLinesPerPoll > 0 && linesRead >= maxLinesPerPoll) {
+			break
+		}
+		// Before issuing a new underlying read syscall after callbacks have run, verify the
+		// consumed fingerprint still matches the FD so mid-callback copy-truncate resets cleanly.
+		if s.reader.Buffered() == 0 && len(s.fpBytes) > 0 && s.fingerprintChanged() {
+			if !s.resetToStart() {
+				break
+			}
+		}
 		slice, err := s.reader.ReadSlice('\n')
 		if len(slice) > 0 {
 			s.offset += int64(len(slice))
+			bytesRead += len(slice)
+			s.lastWriteAt = time.Now()
+			// Update fingerprint strictly from consumed bytes BEFORE invoking onLine.
+			s.recordConsumedBytes(slice)
 			hasNL := err != bufio.ErrBufferFull && slice[len(slice)-1] == '\n'
 
 			if s.oversized {
@@ -159,7 +215,7 @@ func (s *fdStream) readAvailable(ctx context.Context, path string, maxBytes int,
 					s.oversizedBytes = 0
 					s.partial.Reset()
 				}
-			} else if s.partial.Len()+len(slice) > maxBytes {
+			} else if s.partial.Len()+len(slice) > maxLineBytes {
 				// Enter oversized-line state: drop the entire line rather than emitting a truncated prefix.
 				s.oversized = true
 				s.oversizedBytes = s.partial.Len() + len(slice)
@@ -188,7 +244,6 @@ func (s *fdStream) readAvailable(ctx context.Context, path string, maxBytes int,
 			break
 		}
 	}
-	s.updateFingerprint()
 	return linesRead
 }
 
@@ -213,6 +268,14 @@ func TailWithOptions(ctx context.Context, path string, onLine func(string), opts
 	if maxBytes <= 0 {
 		maxBytes = MaxLineBytes
 	}
+	maxBytesPerPoll := opts.MaxBytesPerPoll
+	if maxBytesPerPoll <= 0 {
+		maxBytesPerPoll = defaultMaxBytesPerPoll
+	}
+	maxLinesPerPoll := opts.MaxLinesPerPoll
+	if maxLinesPerPoll <= 0 {
+		maxLinesPerPoll = defaultMaxLinesPerPoll
+	}
 
 	var active *fdStream
 	var draining []*fdStream
@@ -233,7 +296,7 @@ func TailWithOptions(ctx context.Context, path string, onLine func(string), opts
 		}
 		if seekEnd {
 			s.offset, _ = nf.Seek(0, io.SeekEnd)
-			s.updateFingerprint()
+			s.initFingerprintFromFile()
 		}
 		s.reader = bufio.NewReaderSize(nf, 128*1024)
 		return s
@@ -260,8 +323,11 @@ func TailWithOptions(ctx context.Context, path string, onLine func(string), opts
 			if len(draining) > 0 {
 				kept := draining[:0]
 				for _, old := range draining {
-					old.readAvailable(ctx, path, maxBytes, onLine, opts.OnOversizedLine)
+					old.readAvailable(ctx, path, maxBytes, maxBytesPerPoll, maxLinesPerPoll, onLine, opts.OnOversizedLine)
 					if now.After(old.drainUntil) {
+						if old.oversized || old.partial.Len() > 0 {
+							globalTruncatedLines.Add(1)
+						}
 						if !old.oversized && old.partial.Len() > 0 {
 							onLine(strings.TrimRight(old.partial.String(), "\r\n"))
 							old.partial.Reset()
@@ -288,7 +354,12 @@ func TailWithOptions(ctx context.Context, path string, onLine func(string), opts
 					active.drainUntil = now.Add(drainGrace)
 					draining = append(draining, active)
 					if len(draining) > 4 {
-						draining[0].close()
+						evicted := draining[0]
+						globalDrainingEvictions.Add(1)
+						if evicted.oversized || evicted.partial.Len() > 0 {
+							globalTruncatedLines.Add(1)
+						}
+						evicted.close()
 						draining = draining[1:]
 					}
 					active = openStream(false)
@@ -301,8 +372,8 @@ func TailWithOptions(ctx context.Context, path string, onLine func(string), opts
 				}
 			}
 
-			// 3. Read new lines from active FD.
-			active.readAvailable(ctx, path, maxBytes, onLine, opts.OnOversizedLine)
+			// 3. Read bounded chunk of new lines from active FD so continuous writers never starve rotation checks.
+			active.readAvailable(ctx, path, maxBytes, maxBytesPerPoll, maxLinesPerPoll, onLine, opts.OnOversizedLine)
 		}
 	}
 }

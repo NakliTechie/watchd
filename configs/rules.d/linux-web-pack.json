@@ -6,49 +6,64 @@
       "severity": "P0",
       "title": "Binary Padding - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:truncate|EXECVE)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)truncate"
+      ]
     },
     {
       "id": "SIGMA-70B4156E-50FC-4523-AA50-C9DDDF19",
       "severity": "P1",
       "title": "Bpfdoor TCP Ports Redirect",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|iptables|--to-ports 42|--to-ports 43)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)iptables",
+        "(?i)(?:--to-ports 42|--to-ports 43)"
+      ]
     },
     {
       "id": "SIGMA-FE10751F-1995-40A5-AAA2-C97CCB41",
       "severity": "P2",
       "title": "Linux Capabilities Discovery",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|getcap)"
-    },
-    {
-      "id": "SIGMA-B3CEC4E7-6901-4B0D-A02D-8AB2D8EB",
-      "severity": "P1",
-      "title": "File Time Attribute Change - Linux",
-      "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)getcap"
+      ]
     },
     {
       "id": "SIGMA-A5B977D6-8A81-4475-91B9-49DBFCD9",
       "severity": "P1",
       "title": "Remove Immutable File Attribute - Auditd",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|chattr)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)chattr"
+      ]
     },
     {
       "id": "SIGMA-214E7E6C-F21B-47FF-BB6F-551B2D14",
       "severity": "P2",
       "title": "Clipboard Collection with Xclip Tool - Auditd",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|-selection|clipboard)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)-selection",
+        "(?i)clipboard"
+      ]
     },
     {
       "id": "SIGMA-F200DC3F-B219-425D-A17E-C3846736",
       "severity": "P2",
       "title": "Clipboard Collection of Image Data with Xclip Tool",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|-selection|clipboard|image/)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)-selection",
+        "(?i)clipboard",
+        "(?i)image/"
+      ]
     },
     {
       "id": "SIGMA-071D5E5A-9CEF-47EC-BC4E-A42E34D8",
@@ -58,172 +73,198 @@
       "pattern": "(?i)(?:--cpu-priority|--cpu-priority|--cpu-priority|--cpu-priority|--cpu-priority|--cpu-priority|--cpu-priority)"
     },
     {
-      "id": "SIGMA-A3B5E3E9-1B49-4119-8B8E-0344A01F",
-      "severity": "P2",
-      "title": "Data Compressed",
-      "log_type": "syslog",
-      "pattern": "(?i)(?:execve|execve|execve)"
-    },
-    {
       "id": "SIGMA-CB39D16B-B3B6-4A7A-8222-1CF24B68",
       "severity": "P1",
       "title": "Data Exfiltration with Wget",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|--post-file=)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)--post-file="
+      ]
     },
     {
       "id": "SIGMA-37222991-11E9-4B6D-8BDF-60FBE48F",
       "severity": "P2",
       "title": "Overwriting the File with Dev Zero or Null",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|if=/dev/null|if=/dev/zero)"
-    },
-    {
-      "id": "SIGMA-74C01ACE-0152-4094-8AE2-6FD776DD",
-      "severity": "P2",
-      "title": "File or Folder Permissions Change",
-      "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)(?:if=/dev/null|if=/dev/zero)"
+      ]
     },
     {
       "id": "SIGMA-DF3FCAEA-2715-4214-99C5-0056EA59",
       "severity": "P0",
       "title": "Credentials In Files - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:password|EXECVE)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)password"
+      ]
     },
     {
       "id": "SIGMA-D08722CD-3D09-449A-80B4-83EA2D9D",
       "severity": "P2",
       "title": "Hidden Files and Directories",
       "log_type": "syslog",
-      "pattern": "(?i)(?:(?:(^|\\/)\\.[^.\\/])|(?:(^|\\/)\\.[^.\\/])|EXECVE)"
-    },
-    {
-      "id": "SIGMA-45810B50-7EDC-42CA-813B-BDAC02FB",
-      "severity": "P2",
-      "title": "Steganography Hide Zip Information in Picture File",
-      "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)(?:(^|\\/)\\.[^.\\/])"
+      ]
     },
     {
       "id": "SIGMA-9D4548FA-BBA0-4E88-BD66-5D5BF516",
       "severity": "P1",
       "title": "Masquerading as Linux Crond Process",
       "log_type": "syslog",
-      "pattern": "(?i)(?:execve|/bin/sh|/crond)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)/bin/sh",
+        "(?i)/crond"
+      ]
     },
     {
       "id": "SIGMA-323FF3F5-0013-4847-BBD4-250B5EDB",
       "severity": "P1",
       "title": "Modify System Firewall",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|iptables|EXECVE|firewall-cmd|remove|EXECVE|delete|EXECVE|delete)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)(?:iptables|firewall-cmd)",
+        "(?i)(?:remove|delete)"
+      ]
     },
     {
       "id": "SIGMA-F4D3748A-65D1-4806-BD23-E2572808",
       "severity": "P2",
       "title": "Network Sniffing - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:execve|tcpdump|execve|tshark)"
+      "pattern": "(?i)execve",
+      "match_all": [
+        "(?i)(?:tcpdump|tshark)"
+      ]
     },
     {
       "id": "SIGMA-DBE4B9C5-C254-4258-9688-D6AF0B79",
       "severity": "P2",
       "title": "Screen Capture with Import Tool",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|import|-window)"
-    },
-    {
-      "id": "SIGMA-E2F17C5D-B02A-442B-9052-6EB89C9F",
-      "severity": "P2",
-      "title": "Screen Capture with Xwd",
-      "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)import",
+        "(?i)-window"
+      ]
     },
     {
       "id": "SIGMA-CE446A9E-30B9-4483-8E38-D2C9AD0A",
       "severity": "P2",
       "title": "Steganography Hide Files with Steghide",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|steghide)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)steghide"
+      ]
     },
     {
       "id": "SIGMA-A5A827D9-1BBE-4952-9293-C59D897E",
       "severity": "P2",
       "title": "Steganography Extract Files with Steghide",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|steghide|extract)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)steghide",
+        "(?i)extract"
+      ]
     },
     {
       "id": "SIGMA-1543AE20-CBDF-4EC1-8D12-7664D667",
       "severity": "P1",
       "title": "Suspicious Commands Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|EXECVE|EXECVE|/bin/ksh|EXECVE|/bin/sh)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)(?:/bin/ksh|/bin/sh)"
+      ]
     },
     {
       "id": "SIGMA-EAE8CE9F-BDE9-47A6-8E79-F20D1841",
       "severity": "P1",
       "title": "Suspicious History File Operations - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|\\.bash_history|\\.zsh_history|\\.zhistory|\\.history|\\.sh_history|fish_history)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)(?:\\.bash_history|\\.zsh_history|\\.zhistory|\\.history|\\.sh_history|fish_history)"
+      ]
     },
     {
       "id": "SIGMA-2625CC59-0634-40D0-821E-CB67382A",
       "severity": "P2",
       "title": "Service Reload or Start - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|systemctl|service|reload)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)(?:systemctl|service|reload)"
+      ]
     },
     {
       "id": "SIGMA-4CB57C2F-1F29-41F8-893D-8BED8E1C",
       "severity": "P2",
       "title": "System Shutdown/Reboot - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|telinit|shutdown|reboot|poweroff)"
-    },
-    {
-      "id": "SIGMA-EDD595D7-7895-4FA7-ACB3-85A18A87",
-      "severity": "P2",
-      "title": "Steganography Unzip Hidden Information From Picture File",
-      "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)(?:telinit|shutdown|reboot|poweroff)"
+      ]
     },
     {
       "id": "SIGMA-9A0D8CA0-2385-4020-B6C6-CB6153CA",
       "severity": "P2",
       "title": "System Owner or User Discovery - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|hostname|whoami)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)(?:hostname|whoami)"
+      ]
     },
     {
       "id": "SIGMA-A7AF2487-9C2F-42E4-9BB9-FF961F05",
       "severity": "P2",
       "title": "Audio Capture",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|arecord|SYSCALL|/ecasound|memfd_create)"
+      "pattern": "(?i)(?:EXECVE|SYSCALL)",
+      "match_all": [
+        "(?i)(?:arecord|/ecasound|memfd_create)"
+      ]
     },
     {
       "id": "SIGMA-E497A24E-9345-4A62-9803-B06D7D7C",
       "severity": "P0",
       "title": "ASLR Disabled Via Sysctl or Direct Syscall - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:SYSCALL|personality|EXECVE|sysctl|kernel\\.randomize_va_space=0)"
+      "pattern": "(?i)(?:SYSCALL|EXECVE)",
+      "match_all": [
+        "(?i)(?:personality|kernel\\.randomize_va_space=0)"
+      ]
     },
     {
       "id": "SIGMA-49AAE26C-450E-448B-911D-B3C13D17",
       "severity": "P0",
       "title": "Linux Keylogging with Pam.d",
       "log_type": "syslog",
-      "pattern": "(?i)(?:/etc/pam\\.d/system-auth|/etc/pam\\.d/password-auth|USER_TTY)"
+      "pattern": "(?i)(?:/etc/pam\\.d/system-auth|/etc/pam\\.d/password-auth)",
+      "match_all": [
+        "(?i)USER_TTY"
+      ]
     },
     {
       "id": "SIGMA-CA94A6DB-8106-4737-9ED2-3E3BB826",
       "severity": "P2",
       "title": "Password Policy Discovery - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:EXECVE|--list|/etc/login\\.defs|/etc/pam\\.d/auth|/etc/pam\\.d/common-account|/etc/pam\\.d/common-auth|/etc/pam\\.d/common-password|/etc/pam\\.d/system-auth|/etc/security/pwquality\\.conf|EXECVE|passwd|--status)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)(?:--list|/etc/login\\.defs|/etc/pam\\.d/auth|/etc/pam\\.d/common-account|/etc/pam\\.d/common-auth|/etc/pam\\.d/common-password|/etc/pam\\.d/system-auth|/etc/security/pwquality\\.conf|passwd|--status)"
+      ]
     },
     {
       "id": "SIGMA-F7158A64-6204-4D6D-868A-6E6378B4",
@@ -237,7 +278,10 @@
       "severity": "P2",
       "title": "System Information Discovery - Auditd",
       "log_type": "syslog",
-      "pattern": "(?i)(?:/etc/lsb-release|/etc/redhat-release|/etc/issue|EXECVE|uptime|hostname|EXECVE|virtio|EXECVE)"
+      "pattern": "(?i)EXECVE",
+      "match_all": [
+        "(?i)(?:/etc/lsb-release|/etc/redhat-release|/etc/issue|uptime|hostname|virtio)"
+      ]
     },
     {
       "id": "SIGMA-977EF627-4539-4875-ADF4-ED8F780C",
@@ -307,56 +351,50 @@
       "severity": "P1",
       "title": "Clear or Disable Kernel Ring Buffer Logs via Syslog Syscall",
       "log_type": "syslog",
-      "pattern": "(?i)(?:SYSCALL|syslog)"
+      "pattern": "(?i)SYSCALL",
+      "match_all": [
+        "(?i)syslog"
+      ]
     },
     {
       "id": "SIGMA-759D0D51-BC99-4B5E-9ADD-8F5B2C8E",
       "severity": "P1",
       "title": "Creation Of An User Account",
       "log_type": "syslog",
-      "pattern": "(?i)(?:ADD_USER|SYSCALL|/useradd)"
+      "pattern": "(?i)SYSCALL",
+      "match_all": [
+        "(?i)(?:ADD_USER|/useradd)"
+      ]
     },
     {
       "id": "SIGMA-106D7CBD-80FF-4985-B682-A7043E5A",
       "severity": "P0",
       "title": "Loading of Kernel Module via Insmod",
       "log_type": "syslog",
-      "pattern": "(?i)(?:SYSCALL|insmod|/usr/bin/kmod)"
+      "pattern": "(?i)SYSCALL",
+      "match_all": [
+        "(?i)(?:insmod|/usr/bin/kmod)"
+      ]
     },
     {
       "id": "SIGMA-3761E026-F259-44E6-8826-719ED807",
       "severity": "P2",
       "title": "Linux Network Service Scanning - Auditd",
       "log_type": "syslog",
-      "pattern": "(?i)(?:SYSCALL|/telnet|/netcat|/nc\\.openbsd|network_connect_4)"
-    },
-    {
-      "id": "SIGMA-2DAD0CBA-C62A-4A4F-949F-5F6ECD61",
-      "severity": "P2",
-      "title": "Split A File Into Pieces - Linux",
-      "log_type": "syslog",
-      "pattern": "(?i)(?:SYSCALL)"
+      "pattern": "(?i)SYSCALL",
+      "match_all": [
+        "(?i)(?:/telnet|/netcat|/nc\\.openbsd|network_connect_4)"
+      ]
     },
     {
       "id": "SIGMA-A39D7FA7-3FBD-4DC2-97E1-D87F546B",
       "severity": "P1",
       "title": "Program Executions in Suspicious Folders",
       "log_type": "syslog",
-      "pattern": "(?i)(?:SYSCALL|/var/www/|/home/\\*/public_html/|/usr/local/apache2/|/usr/local/httpd/|/var/apache/|/srv/www/|/home/httpd/html/|/srv/http/|/usr/share/nginx/html/|/var/lib/pgsql/data/|/usr/local/mysql/data/|/var/lib/mysql/|/var/vsftpd/|/etc/bind/|/var/named/)"
-    },
-    {
-      "id": "SIGMA-710BDBCE-495D-491D-9A8F-7D0D88D2",
-      "severity": "P2",
-      "title": "Special File Creation via Mknod Syscall",
-      "log_type": "syslog",
-      "pattern": "(?i)(?:SYSCALL)"
-    },
-    {
-      "id": "SIGMA-C0D3734D-330F-4A03-AAE2-65DACC6A",
-      "severity": "P0",
-      "title": "Webshell Remote Command Execution",
-      "log_type": "syslog",
-      "pattern": "(?i)(?:SYSCALL|execve|execveat)"
+      "pattern": "(?i)SYSCALL",
+      "match_all": [
+        "(?i)(?:/var/www/|/home/\\*/public_html/|/usr/local/apache2/|/usr/local/httpd/|/var/apache/|/srv/www/|/home/httpd/html/|/srv/http/|/usr/share/nginx/html/|/var/lib/pgsql/data/|/usr/local/mysql/data/|/var/lib/mysql/|/var/vsftpd/|/etc/bind/|/var/named/)"
+      ]
     },
     {
       "id": "SIGMA-36AA86CA-FD9D-4456-814E-D3B1B8E1",
@@ -384,7 +422,7 @@
       "severity": "P0",
       "title": "Equation Group Indicators",
       "log_type": "syslog",
-      "pattern": "(?i)(?:chown root\\*chmod 4777 |cp /bin/sh \\.;chown|chmod 4777 /tmp/\\.scsi/dev/bin/gsh|chown root:root /tmp/\\.scsi/dev/bin/|chown root:root x;|/bin/telnet locip locport \u003c /dev/console \\| /bin/sh|/tmp/ratload|ewok -t |xspy -display |cat \u003e /dev/tcp/127\\.0\\.0\\.1/80 \u003c\u003cEND|rm -f /current/tmp/ftshell\\.latest|ghost_\\* -v | --wipe \u003e /dev/null|ping -c 2 \\*; grep \\* /proc/net/arp \u003e/tmp/gx|iptables \\* OUTPUT -p tcp -d 127\\.0\\.0\\.1 --tcp-flags RST RST -j DROP;|\u003e /var/log/audit/audit\\.log; rm -f \\.|cp /var/log/audit/audit\\.log \\.tmp|sh \u003e/dev/tcp/\\* \u003c\u00261 2\u003e\u00261|ncat -vv -l -p \\* \u003c|nc -vv -l -p \\* \u003c|\u003c /dev/console \\| uudecode \u0026\u0026 uncompress|sendmail -osendmail;chmod \\+x sendmail|/usr/bin/wget -O /tmp/a http\\* \u0026\u0026 chmod 755 /tmp/cron|chmod 666 /var/run/utmp~|chmod 700 nscd crond|cp /etc/shadow /tmp/\\.|\u003c/dev/console \\|uudecode \u003e /dev/null 2\u003e\u00261 \u0026\u0026 uncompress|chmod 700 jp\u0026\u0026netstat -an\\|grep|uudecode \u003e /dev/null 2\u003e\u00261 \u0026\u0026 uncompress -f \\* \u0026\u0026 chmod 755|chmod 700 crond|wget http\\*; chmod \\+x /tmp/sendmail|chmod 700 fp sendmail pt|chmod 755 /usr/vmsys/bin/pipe|chmod -R 755 /usr/vmsys|chmod 755 \\$opbin/\\*tunnel|chmod 700 sendmail|chmod 0700 sendmail|/usr/bin/wget http\\*sendmail;chmod \\+x sendmail;|\u0026\u0026 telnet \\* 2\u003e\u00261 \u003c/dev/console)"
+      "pattern": "(?i)(?:chown root\\*chmod 4777 |cp /bin/sh \\.;chown|chmod 4777 /tmp/\\.scsi/dev/bin/gsh|chown root:root /tmp/\\.scsi/dev/bin/|chown root:root x;|/bin/telnet locip locport < /dev/console \\| /bin/sh|/tmp/ratload|ewok -t |xspy -display |cat > /dev/tcp/127\\.0\\.0\\.1/80 <<END|rm -f /current/tmp/ftshell\\.latest|ghost_\\* -v | --wipe > /dev/null|ping -c 2 \\*; grep \\* /proc/net/arp >/tmp/gx|iptables \\* OUTPUT -p tcp -d 127\\.0\\.0\\.1 --tcp-flags RST RST -j DROP;|> /var/log/audit/audit\\.log; rm -f \\.|cp /var/log/audit/audit\\.log \\.tmp|sh >/dev/tcp/\\* <&1 2>&1|ncat -vv -l -p \\* <|nc -vv -l -p \\* <|< /dev/console \\| uudecode && uncompress|sendmail -osendmail;chmod \\+x sendmail|/usr/bin/wget -O /tmp/a http\\* && chmod 755 /tmp/cron|chmod 666 /var/run/utmp~|chmod 700 nscd crond|cp /etc/shadow /tmp/\\.|</dev/console \\|uudecode > /dev/null 2>&1 && uncompress|chmod 700 jp&&netstat -an\\|grep|uudecode > /dev/null 2>&1 && uncompress -f \\* && chmod 755|chmod 700 crond|wget http\\*; chmod \\+x /tmp/sendmail|chmod 700 fp sendmail pt|chmod 755 /usr/vmsys/bin/pipe|chmod -R 755 /usr/vmsys|chmod 755 \\$opbin/\\*tunnel|chmod 700 sendmail|chmod 0700 sendmail|/usr/bin/wget http\\*sendmail;chmod \\+x sendmail;|&& telnet \\* 2>&1 </dev/console)"
     },
     {
       "id": "SIGMA-18B042F0-2ECD-4B6E-9F8D-AA7A7E7D",
@@ -398,7 +436,7 @@
       "severity": "P0",
       "title": "Commands to Clear or Remove the Syslog - Builtin",
       "log_type": "syslog",
-      "pattern": "(?i)(?:/syslog\\.|rm /var/log/syslog|rm -r /var/log/syslog|rm -f /var/log/syslog|rm -rf /var/log/syslog|mv /var/log/syslog| \u003e/var/log/syslog| \u003e /var/log/syslog)"
+      "pattern": "(?i)(?:/syslog\\.|rm /var/log/syslog|rm -r /var/log/syslog|rm -f /var/log/syslog|rm -rf /var/log/syslog|mv /var/log/syslog| >/var/log/syslog| > /var/log/syslog)"
     },
     {
       "id": "SIGMA-7A14080D-A048-4DE8-AE58-604CE58A",
@@ -433,14 +471,14 @@
       "severity": "P0",
       "title": "Linux Command History Tampering",
       "log_type": "syslog",
-      "pattern": "(?i)(?:cat /dev/null \u003e\\*sh_history|cat /dev/zero \u003e\\*sh_history|chattr \\+i\\*sh_history|echo \"\" \u003e\\*sh_history|empty_bash_history|export HISTFILESIZE=0|history -c|history -w|ln -sf /dev/null \\*sh_history|ln -sf /dev/zero \\*sh_history|rm \\*sh_history|shopt -ou history|shopt -uo history|shred \\*sh_history|truncate -s0 \\*sh_history)"
+      "pattern": "(?i)(?:cat /dev/null >\\*sh_history|cat /dev/zero >\\*sh_history|chattr \\+i\\*sh_history|echo \"\" >\\*sh_history|empty_bash_history|export HISTFILESIZE=0|history -c|history -w|ln -sf /dev/null \\*sh_history|ln -sf /dev/zero \\*sh_history|rm \\*sh_history|shopt -ou history|shopt -uo history|shred \\*sh_history|truncate -s0 \\*sh_history)"
     },
     {
       "id": "SIGMA-2AA1440C-9AE9-4D92-84A7-A9E5F5E3",
       "severity": "P0",
       "title": "Suspicious Activity in Shell Commands",
       "log_type": "syslog",
-      "pattern": "(?i)(?:wget \\* - http\\* \\| perl|wget \\* - http\\* \\| sh|wget \\* - http\\* \\| bash|python -m SimpleHTTPServer|-m http\\.server|import pty; pty\\.spawn\\*|socat exec:\\*|socat -O /tmp/\\*|socat tcp-connect\\*|\\*echo binary \u003e\u003e\\*|\\*wget \\*; chmod \\+x\\*|\\*wget \\*; chmod 777 \\*|\\*cd /tmp \\|\\| cd /var/run \\|\\| cd /mnt\\*|\\*stop;service iptables stop;\\*|\\*stop;SuSEfirewall2 stop;\\*|chmod 777 2020\\*|\\*\u003e\u003e/etc/rc\\.local|\\*base64 -d /tmp/\\*|\\* \\| base64 -d \\*|\\*/chmod u\\+s \\*|\\*chmod \\+s /tmp/\\*|\\*chmod u\\+s /tmp/\\*|\\* /tmp/haxhax\\*|\\* /tmp/ns_sploit\\*|nc -l -p \\*|cp /bin/ksh \\*|cp /bin/sh \\*|\\* /tmp/\\*\\.b64 \\*|\\*/tmp/ysocereal\\.jar\\*|\\*/tmp/x \\*|\\*; chmod \\+x /tmp/\\*|\\*;chmod \\+x /tmp/\\*)"
+      "pattern": "(?i)(?:wget \\* - http\\* \\| perl|wget \\* - http\\* \\| sh|wget \\* - http\\* \\| bash|python -m SimpleHTTPServer|-m http\\.server|import pty; pty\\.spawn\\*|socat exec:\\*|socat -O /tmp/\\*|socat tcp-connect\\*|\\*echo binary >>\\*|\\*wget \\*; chmod \\+x\\*|\\*wget \\*; chmod 777 \\*|\\*cd /tmp \\|\\| cd /var/run \\|\\| cd /mnt\\*|\\*stop;service iptables stop;\\*|\\*stop;SuSEfirewall2 stop;\\*|chmod 777 2020\\*|\\*>>/etc/rc\\.local|\\*base64 -d /tmp/\\*|\\* \\| base64 -d \\*|\\*/chmod u\\+s \\*|\\*chmod \\+s /tmp/\\*|\\*chmod u\\+s /tmp/\\*|\\* /tmp/haxhax\\*|\\* /tmp/ns_sploit\\*|nc -l -p \\*|cp /bin/ksh \\*|cp /bin/sh \\*|\\* /tmp/\\*\\.b64 \\*|\\*/tmp/ysocereal\\.jar\\*|\\*/tmp/x \\*|\\*; chmod \\+x /tmp/\\*|\\*;chmod \\+x /tmp/\\*)"
     },
     {
       "id": "SIGMA-F64B6E9A-5D9D-48A5-8289-E1DD2B38",
@@ -454,7 +492,7 @@
       "severity": "P0",
       "title": "Suspicious Reverse Shell Command Line",
       "log_type": "syslog",
-      "pattern": "(?i)(?:BEGIN \\{s = \"/inet/tcp/0/|bash -i \u003e\u0026 /dev/tcp/|bash -i \u003e\u0026 /dev/udp/|sh -i \u003e\\$ /dev/udp/|sh -i \u003e\\$ /dev/tcp/|\u0026\u0026 while read line 0\u003c\u00265; do|/bin/bash -c exec 5\u003c\u003e/dev/tcp/|/bin/bash -c exec 5\u003c\u003e/dev/udp/|nc -e /bin/sh |/bin/sh \\| nc|rm -f backpipe; mknod /tmp/backpipe p \u0026\u0026 nc |;socket\\(S,PF_INET,SOCK_STREAM,getprotobyname\\(\"tcp\"\\)\\);if\\(connect\\(S,sockaddr_in\\(\\$p,inet_aton\\(\\$i\\)\\)\\)\\)|;STDIN-\u003efdopen\\(\\$c,r\\);\\$~-\u003efdopen\\(\\$c,w\\);system\\$_ while\u003c\u003e;|/bin/sh -i \u003c\u00263 \u003e\u00263 2\u003e\u00263|uname -a; w; id; /bin/bash -i|\\$sendbyte = \\(\\[text\\.encoding\\]::ASCII\\)\\.GetBytes\\(\\$sendback2\\); \\$stream\\.Write\\(\\$sendbyte,0,\\$sendbyte\\.Length\\); \\$stream\\.Flush\\(\\)\\};|;os\\.dup2\\(s\\.fileno\\(\\),0\\);os\\.dup2\\(s\\.fileno\\(\\),1\\);os\\.dup2\\(s\\.fileno\\(\\),2\\);os\\.putenv\\(|\\.to_i;exec sprintf\\(\"/bin/sh -i \u003c\u0026%d \u003e\u0026%d 2\u003e\u0026%d\",f,f,f\\)|;while\\(cmd=c\\.gets\\);IO\\.popen\\(cmd,\"r\"\\)\\{\\|io\\|c\\.print|socat exec:|rm -f /tmp/p; mknod /tmp/p p \u0026\u0026| \\| /bin/bash \\| telnet |,echo=0,raw tcp-listen:|nc -lvvp |xterm -display 1)"
+      "pattern": "(?i)(?:BEGIN \\{s = \"/inet/tcp/0/|bash -i >& /dev/tcp/|bash -i >& /dev/udp/|sh -i >\\$ /dev/udp/|sh -i >\\$ /dev/tcp/|&& while read line 0<&5; do|/bin/bash -c exec 5<>/dev/tcp/|/bin/bash -c exec 5<>/dev/udp/|nc -e /bin/sh |/bin/sh \\| nc|rm -f backpipe; mknod /tmp/backpipe p && nc |;socket\\(S,PF_INET,SOCK_STREAM,getprotobyname\\(\"tcp\"\\)\\);if\\(connect\\(S,sockaddr_in\\(\\$p,inet_aton\\(\\$i\\)\\)\\)\\)|;STDIN->fdopen\\(\\$c,r\\);\\$~->fdopen\\(\\$c,w\\);system\\$_ while<>;|/bin/sh -i <&3 >&3 2>&3|uname -a; w; id; /bin/bash -i|\\$sendbyte = \\(\\[text\\.encoding\\]::ASCII\\)\\.GetBytes\\(\\$sendback2\\); \\$stream\\.Write\\(\\$sendbyte,0,\\$sendbyte\\.Length\\); \\$stream\\.Flush\\(\\)\\};|;os\\.dup2\\(s\\.fileno\\(\\),0\\);os\\.dup2\\(s\\.fileno\\(\\),1\\);os\\.dup2\\(s\\.fileno\\(\\),2\\);os\\.putenv\\(|\\.to_i;exec sprintf\\(\"/bin/sh -i <&%d >&%d 2>&%d\",f,f,f\\)|;while\\(cmd=c\\.gets\\);IO\\.popen\\(cmd,\"r\"\\)\\{\\|io\\|c\\.print|socat exec:|rm -f /tmp/p; mknod /tmp/p p &&| \\| /bin/bash \\| telnet |,echo=0,raw tcp-listen:|nc -lvvp |xterm -display 1)"
     },
     {
       "id": "SIGMA-C67E0C98-4D39-46EE-8F6B-437EBF6B",
@@ -468,14 +506,14 @@
       "severity": "P1",
       "title": "Suspicious Use of /dev/tcp",
       "log_type": "syslog",
-      "pattern": "(?i)(?:cat \u003c/dev/tcp/|exec 3\u003c\u003e/dev/tcp/|echo \u003e/dev/tcp/|bash -i \u003e\u0026 /dev/tcp/|sh -i \u003e\u0026 /dev/udp/|0\u003c\u0026196;exec 196\u003c\u003e/dev/tcp/|exec 5\u003c\u003e/dev/tcp/|\\(sh\\)0\u003e/dev/tcp/|bash -c |echo -e )"
+      "pattern": "(?i)(?:cat </dev/tcp/|exec 3<>/dev/tcp/|echo >/dev/tcp/|bash -i >& /dev/tcp/|sh -i >& /dev/udp/|0<&196;exec 196<>/dev/tcp/|exec 5<>/dev/tcp/|\\(sh\\)0>/dev/tcp/|bash -c |echo -e )"
     },
     {
       "id": "SIGMA-8EC2C8B4-557A-4121-B87C-5DFB3A60",
       "severity": "P0",
       "title": "JexBoss Command Sequence",
       "log_type": "syslog",
-      "pattern": "(?i)(?:bash -c /bin/bash|\u0026/dev/tcp/)"
+      "pattern": "(?i)(?:bash -c /bin/bash|&/dev/tcp/)"
     },
     {
       "id": "SIGMA-C67FC22A-0BE5-4B4F-AAD5-2B32C4B6",
@@ -629,7 +667,7 @@
       "severity": "P1",
       "title": "Enable BPF Kprobes Tracing",
       "log_type": "syslog",
-      "pattern": "(?i)(?:echo 1 \u003e|/sys/kernel/debug/tracing/events/kprobes/|/myprobe/enable|/myretprobe/enable)"
+      "pattern": "(?i)(?:echo 1 >|/sys/kernel/debug/tracing/events/kprobes/|/myprobe/enable|/myretprobe/enable)"
     },
     {
       "id": "SIGMA-F8341CB2-EE25-43FA-A975-D8A5A971",
@@ -692,7 +730,7 @@
       "severity": "P0",
       "title": "Syslog Clearing or Removal Via System Utilities",
       "log_type": "syslog",
-      "pattern": "(?i)(?:/dev/null|/dev/null |/var/log/syslog|/var/log/syslog|/shred|/truncate|/var/log/syslog|--size|/unlink|/var/log/syslog|journalctl --vacuum|journalctl --rotate| \u003e /var/log/syslog| \u003e/var/log/syslog| \u003e\\| /var/log/syslog|: \u003e /var/log/syslog|:\u003e /var/log/syslog|:\u003e/var/log/syslog|\u003e\\|/var/log/syslog)"
+      "pattern": "(?i)(?:/dev/null|/dev/null |/var/log/syslog|/var/log/syslog|/shred|/truncate|/var/log/syslog|--size|/unlink|/var/log/syslog|journalctl --vacuum|journalctl --rotate| > /var/log/syslog| >/var/log/syslog| >\\| /var/log/syslog|: > /var/log/syslog|:> /var/log/syslog|:>/var/log/syslog|>\\|/var/log/syslog)"
     },
     {
       "id": "SIGMA-FA4AAED5-4FE0-498D-BBC0-08E33463",
@@ -860,7 +898,7 @@
       "severity": "P0",
       "title": "Shell Execution via Git - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:bash 0\u003c\u00261|dash 0\u003c\u00261|sh 0\u003c\u00261)"
+      "pattern": "(?i)(?:bash 0<&1|dash 0<&1|sh 0<&1)"
     },
     {
       "id": "SIGMA-D27AB432-2199-483F-A297-03633C05",
@@ -1112,7 +1150,7 @@
       "severity": "P0",
       "title": "Shell Invocation Via Ssh - Linux",
       "log_type": "syslog",
-      "pattern": "(?i)(?:/bin/bash|/bin/dash|/bin/fish|/bin/sh|/bin/zsh|sh 0\u003c\u00262 1\u003e\u00262|sh 1\u003e\u00262 0\u003c\u00262|ProxyCommand=;|permitlocalcommand=yes|localhost)"
+      "pattern": "(?i)(?:/bin/bash|/bin/dash|/bin/fish|/bin/sh|/bin/zsh|sh 0<&2 1>&2|sh 1>&2 0<&2|ProxyCommand=;|permitlocalcommand=yes|localhost)"
     },
     {
       "id": "SIGMA-F9B3EDC5-3322-4FC7-8AA3-245D646C",
@@ -1329,7 +1367,7 @@
       "severity": "P1",
       "title": "Apache Threading Error",
       "log_type": "nginx_access",
-      "pattern": "(?i)(?:__pthread_tpp_change_priority: Assertion `new_prio == -1 \\|\\| \\(new_prio \u003e= fifo_min_prio \u0026\u0026 new_prio \u003c= fifo_max_prio\\))"
+      "pattern": "(?i)(?:__pthread_tpp_change_priority: Assertion `new_prio == -1 \\|\\| \\(new_prio >= fifo_min_prio && new_prio <= fifo_max_prio\\))"
     },
     {
       "id": "SIGMA-59EC40BB-322E-40AB-808D-84FA690D",
@@ -1539,7 +1577,7 @@
       "severity": "P0",
       "title": "Webshell ReGeorg Detection Via Web Logs",
       "log_type": "nginx_access",
-      "pattern": "(?i)(?:cmd=read|connect\u0026target|cmd=connect|cmd=disconnect|cmd=forward)"
+      "pattern": "(?i)(?:cmd=read|connect&target|cmd=connect|cmd=disconnect|cmd=forward)"
     },
     {
       "id": "SIGMA-7FF9DB12-1B94-4A79-BA68-A2402C5D",

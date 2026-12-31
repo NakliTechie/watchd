@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -55,7 +56,8 @@ func MaskSecret(val string) string {
 
 type seenEntry struct {
 	at      time.Time
-	minRank int // lowest sevRank emitted (0=P0, 1=P1, 2=P2)
+	minRank int    // lowest sevRank emitted (0=P0, 1=P1, 2=P2)
+	eventID string // owning admission event ID for safe failure rollback
 }
 
 // Sink is a pluggable alert destination (Slack, Email, SMS, GCP, AWS, etc.).
@@ -138,7 +140,11 @@ func NewDispatcher(cfg config.AlertConfig, hostname string) (*Dispatcher, error)
 	if cfg.Sinks.AWS.SNSTopicARN != "" && cfg.Sinks.AWS.Region != "" {
 		d.RegisterSink(NewAWSSink(cfg.Sinks.AWS))
 	}
-	if cfg.Sinks.Ward.SignalsFile != "" || cfg.Sinks.Ward.WebhookURL != "" {
+	if cfg.Sinks.Ward.SignalsFile != "" && cfg.Sinks.Ward.WebhookURL != "" {
+		// Decouple Ward file and webhook destinations into independent workers sharing Event.ID.
+		d.RegisterSink(NewWardFileSink(cfg.Sinks.Ward))
+		d.RegisterSink(NewWardWebhookSink(cfg.Sinks.Ward))
+	} else if cfg.Sinks.Ward.SignalsFile != "" || cfg.Sinks.Ward.WebhookURL != "" {
 		d.RegisterSink(NewWardSink(cfg.Sinks.Ward))
 	}
 
@@ -167,8 +173,11 @@ func (d *Dispatcher) RegisterSink(s Sink) {
 		seen:    make(map[string]seenEntry),
 	}
 	d.workers[s.Name()] = sw
-	d.wg.Add(1)
-	go d.runSinkWorker(sw)
+	// Independent P0 and normal-priority workers per sink so a retrying P1/P2 delivery
+	// never delays urgent P0 alerts.
+	d.wg.Add(2)
+	go d.runSinkP0Worker(sw)
+	go d.runSinkNormalWorker(sw)
 }
 
 func (d *Dispatcher) SinkNames() []string {
@@ -273,7 +282,7 @@ func sevRank(s string) int {
 	}
 }
 
-func recordSeenLocked(store map[string]seenEntry, key string, now time.Time, rank int, cooldown time.Duration) {
+func recordSeenLocked(store map[string]seenEntry, key string, now time.Time, rank int, eventID string, cooldown time.Duration) {
 	if len(store) >= maxSeenEntries {
 		for k, e := range store {
 			if now.Sub(e.at) > cooldown {
@@ -294,7 +303,7 @@ func recordSeenLocked(store map[string]seenEntry, key string, now time.Time, ran
 			}
 		}
 	}
-	store[key] = seenEntry{at: now, minRank: rank}
+	store[key] = seenEntry{at: now, minRank: rank, eventID: eventID}
 }
 
 func (d *Dispatcher) Emit(ev Event) {
@@ -339,7 +348,7 @@ func (d *Dispatcher) Emit(ev Event) {
 
 	if !localSuppressed {
 		if cooldown > 0 {
-			recordSeenLocked(d.seen, key, now, rank, cooldown)
+			recordSeenLocked(d.seen, key, now, rank, ev.ID, cooldown)
 		}
 		d.Total++
 		d.total.Add(1)
@@ -401,7 +410,7 @@ func (d *Dispatcher) Emit(ev Event) {
 		if admitted {
 			d.admitted.Add(1)
 			if cooldown > 0 {
-				recordSeenLocked(sw.seen, key, now, rank, cooldown)
+				recordSeenLocked(sw.seen, key, now, rank, ev.ID, cooldown)
 			}
 		} else {
 			// Do NOT record in sw.seen on drop so next occurrence can enter once queue frees up.
@@ -413,38 +422,17 @@ func (d *Dispatcher) Emit(ev Event) {
 	d.mu.Unlock()
 }
 
-func (d *Dispatcher) runSinkWorker(sw *sinkWorker) {
+func (d *Dispatcher) runSinkP0Worker(sw *sinkWorker) {
 	defer d.wg.Done()
-	p0Ch := sw.p0Queue
-	normCh := sw.queue
-	for p0Ch != nil || normCh != nil {
-		// Always prefer P0 events when available.
-		if p0Ch != nil {
-			select {
-			case ev, ok := <-p0Ch:
-				if !ok {
-					p0Ch = nil
-					continue
-				}
-				d.handleSinkEvent(sw, ev)
-				continue
-			default:
-			}
-		}
-		select {
-		case ev, ok := <-p0Ch:
-			if !ok {
-				p0Ch = nil
-				continue
-			}
-			d.handleSinkEvent(sw, ev)
-		case ev, ok := <-normCh:
-			if !ok {
-				normCh = nil
-				continue
-			}
-			d.handleSinkEvent(sw, ev)
-		}
+	for ev := range sw.p0Queue {
+		d.handleSinkEvent(sw, ev)
+	}
+}
+
+func (d *Dispatcher) runSinkNormalWorker(sw *sinkWorker) {
+	defer d.wg.Done()
+	for ev := range sw.queue {
+		d.handleSinkEvent(sw, ev)
 	}
 }
 
@@ -458,10 +446,13 @@ func (d *Dispatcher) handleSinkEvent(sw *sinkWorker, ev Event) {
 	if err := d.deliverWithRetry(sw.sink, ev); err != nil {
 		sw.failed.Add(1)
 		d.failed.Add(1)
-		// Clear sink-specific cooldown on failed delivery so recovery isn't suppressed.
+		// Clear sink-specific cooldown on failed delivery ONLY if this admission still owns it,
+		// so a failing P1 retry can never erase a newer P0 escalation's cooldown.
 		key := ev.RuleID + "|" + ev.DedupKey
 		sw.seenMu.Lock()
-		delete(sw.seen, key)
+		if cur, ok := sw.seen[key]; ok && cur.eventID == ev.ID {
+			delete(sw.seen, key)
+		}
 		sw.seenMu.Unlock()
 		return
 	}
@@ -473,10 +464,25 @@ func (d *Dispatcher) resolveWorkersLocked(sev string) []*sinkWorker {
 	if len(d.cfg.Routes) > 0 {
 		names := d.cfg.Routes[sev]
 		out := make([]*sinkWorker, 0, len(names))
-		for _, n := range names {
-			if sw, ok := d.workers[n]; ok {
+		seen := make(map[string]bool, len(names))
+		add := func(name string) {
+			if seen[name] {
+				return
+			}
+			if sw, ok := d.workers[name]; ok {
+				seen[name] = true
 				out = append(out, sw)
 			}
+		}
+		for _, rawName := range names {
+			n := strings.TrimSpace(rawName)
+			if n == "ward" {
+				add("ward")
+				add("ward_file")
+				add("ward_webhook")
+				continue
+			}
+			add(n)
 		}
 		return out
 	}

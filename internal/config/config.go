@@ -410,28 +410,39 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// Validate checks semantic constraints on loaded configuration.
+// Validate normalizes and checks semantic constraints on loaded configuration.
 func (c *Config) Validate() error {
-	for _, inp := range c.LogInputs {
-		if !IsValidLogType(inp.Type) {
-			return fmt.Errorf("unknown log_inputs type %q for path %q", inp.Type, inp.Path)
+	for i := range c.LogInputs {
+		c.LogInputs[i].Type = strings.TrimSpace(c.LogInputs[i].Type)
+		if !IsValidLogType(c.LogInputs[i].Type) {
+			return fmt.Errorf("unknown log_inputs type %q for path %q", c.LogInputs[i].Type, c.LogInputs[i].Path)
 		}
 	}
 	if c.CheckLBVia && strings.TrimSpace(c.ExpectedViaHeader) == "" {
 		return fmt.Errorf("check_lb_via is enabled but expected_via_header is empty")
 	}
+	c.Alert.MinSeverity = strings.TrimSpace(c.Alert.MinSeverity)
 	if c.Alert.MinSeverity != "" && !IsValidSeverity(c.Alert.MinSeverity) {
 		return fmt.Errorf("invalid alert.min_severity %q (want P0, P1, or P2)", c.Alert.MinSeverity)
 	}
-	for sev, sinks := range c.Alert.Routes {
-		if !IsValidSeverity(sev) {
-			return fmt.Errorf("invalid alert.routes severity key %q (want P0, P1, or P2)", sev)
-		}
-		for _, name := range sinks {
-			if !IsValidSinkName(name) {
-				return fmt.Errorf("unknown sink %q in alert.routes[%s]", name, sev)
+	if len(c.Alert.Routes) > 0 {
+		normalized := make(map[string][]string, len(c.Alert.Routes))
+		for rawSev, sinks := range c.Alert.Routes {
+			sev := strings.TrimSpace(rawSev)
+			if !IsValidSeverity(sev) {
+				return fmt.Errorf("invalid alert.routes severity key %q (want P0, P1, or P2)", rawSev)
 			}
+			cleanSinks := make([]string, 0, len(sinks))
+			for _, rawName := range sinks {
+				name := strings.TrimSpace(rawName)
+				if !IsValidSinkName(name) {
+					return fmt.Errorf("unknown sink %q in alert.routes[%s]", rawName, sev)
+				}
+				cleanSinks = append(cleanSinks, name)
+			}
+			normalized[sev] = cleanSinks
 		}
+		c.Alert.Routes = normalized
 	}
 	for _, lb := range c.TrustedLBIPs {
 		s := strings.TrimSpace(lb)

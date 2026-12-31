@@ -46,6 +46,8 @@ type DaemonStatus struct {
 	AlertsDropped      int64                        `json:"alerts_dropped"`
 	AlertsFailed       int64                        `json:"alerts_failed"`
 	LoadedCustomRules  int                          `json:"loaded_custom_rules"`
+	LocalRulesDegraded bool                         `json:"local_rules_degraded,omitempty"`
+	LocalRulesError    string                       `json:"local_rules_error,omitempty"`
 	RemoteBundleLoaded bool                         `json:"remote_bundle_loaded"`
 	RemoteBundleError  string                       `json:"remote_bundle_error,omitempty"`
 	WindowMapEntries   int                          `json:"window_map_entries"`
@@ -180,7 +182,13 @@ func cmdRun(args []string) {
 	}
 
 	eng := rules.New(cfg, disp)
+	if loadErr := eng.InitialLoadError(); loadErr != nil && !cfg.Alert.Silent {
+		log.Printf("watchd starting degraded: failed to load initial rules_dir %q: %v", cfg.RulesDir, loadErr)
+	}
 	dbm := dbmon.New(cfg.DBMonitor, disp)
+	dbm.SetSlowLogRuleHook(func(line string) {
+		eng.EvalCustomRules("mysql_slow", line)
+	})
 
 	myPID := os.Getpid()
 	if cfg.PIDFile != "" {
@@ -245,6 +253,7 @@ func cmdRun(args []string) {
 				var ms runtime.MemStats
 				runtime.ReadMemStats(&ms)
 				remoteOK, remoteErr := eng.RemoteBundleStatus()
+				localDegraded, localErr := eng.LocalRulesStatus()
 				st := DaemonStatus{
 					Version:            version,
 					Host:               cfg.HostName,
@@ -261,6 +270,8 @@ func cmdRun(args []string) {
 					AlertsDropped:      disp.DroppedCount(),
 					AlertsFailed:       disp.FailedCount(),
 					LoadedCustomRules:  eng.LoadedCustomRules(),
+					LocalRulesDegraded: localDegraded,
+					LocalRulesError:    localErr,
 					RemoteBundleLoaded: remoteOK,
 					RemoteBundleError:  remoteErr,
 					WindowMapEntries:   eng.WindowMapSizes(),
@@ -399,7 +410,14 @@ func cmdScan(args []string) {
 		log.Fatalf("failed to init alert dispatcher: %v", err)
 	}
 	eng := rules.New(cfg, disp)
+	if loadErr := eng.InitialLoadError(); loadErr != nil {
+		disp.Close()
+		log.Fatalf("failed to load rules from %q: %v", cfg.RulesDir, loadErr)
+	}
 	dbm := dbmon.New(cfg.DBMonitor, disp)
+	dbm.SetSlowLogRuleHook(func(line string) {
+		eng.EvalCustomRules("mysql_slow", line)
+	})
 	handler, err := routeHandler(*logType, eng, dbm)
 	if err != nil {
 		disp.Close()
@@ -708,7 +726,12 @@ func routeHandler(logType string, eng *rules.Engine, dbm *dbmon.Monitor) (func(s
 	case "audit_csv":
 		return eng.ProcessAuditCSVLine, nil
 	case "mysql_slow":
-		return dbm.ProcessSlowLogLine, nil
+		return func(line string) {
+			if !dbm.HasSlowLogRuleHook() {
+				eng.EvalCustomRules("mysql_slow", line)
+			}
+			dbm.ProcessSlowLogLine(line)
+		}, nil
 	case "smtp":
 		return eng.ProcessSMTPLine, nil
 	case "ssh_auth":

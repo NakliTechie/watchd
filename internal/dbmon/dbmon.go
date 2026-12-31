@@ -28,6 +28,7 @@ var (
 type Monitor struct {
 	cfg               config.DBMonitorCfg
 	disp              *alert.Dispatcher
+	slowLogHook       func(string)
 	linesScanned      atomic.Int64
 	incompleteSamples atomic.Int64
 	mu                sync.Mutex
@@ -44,6 +45,21 @@ type Monitor struct {
 
 func New(cfg config.DBMonitorCfg, disp *alert.Dispatcher) *Monitor {
 	return &Monitor{cfg: cfg, disp: disp}
+}
+
+// SetSlowLogRuleHook registers a callback (typically rules.Engine.EvalCustomRules for "mysql_slow")
+// invoked on every slow-log line in both live tailing and offline scan modes.
+func (m *Monitor) SetSlowLogRuleHook(fn func(string)) {
+	m.mu.Lock()
+	m.slowLogHook = fn
+	m.mu.Unlock()
+}
+
+// HasSlowLogRuleHook reports whether a custom-rule hook is attached to ProcessSlowLogLine.
+func (m *Monitor) HasSlowLogRuleHook() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.slowLogHook != nil
 }
 
 func (m *Monitor) LinesScanned() int64 {
@@ -91,9 +107,16 @@ func (m *Monitor) Run(ctx context.Context) {
 	wg.Wait()
 }
 
-// ProcessSlowLogLine inspects a MySQL slow or general log line for DB-01 patterns.
+// ProcessSlowLogLine inspects a MySQL slow or general log line for DB-01 patterns
+// and invokes any registered custom-rule hook.
 func (m *Monitor) ProcessSlowLogLine(line string) {
 	m.linesScanned.Add(1)
+	m.mu.Lock()
+	hook := m.slowLogHook
+	m.mu.Unlock()
+	if hook != nil {
+		hook(line)
+	}
 	now := time.Now()
 	if mm := reRowsExamined.FindStringSubmatch(line); len(mm) == 2 {
 		rows, _ := strconv.ParseInt(mm[1], 10, 64)
@@ -107,9 +130,6 @@ func (m *Monitor) ProcessSlowLogLine(line string) {
 			})
 		}
 		m.mu.Lock()
-		if len(m.slowTimes) < maxSlowTimestamps {
-			m.slowTimes = append(m.slowTimes, now)
-		}
 		cutoff := now.Add(-1 * time.Minute)
 		keep := m.slowTimes[:0]
 		for _, t := range m.slowTimes {
@@ -118,6 +138,9 @@ func (m *Monitor) ProcessSlowLogLine(line string) {
 			}
 		}
 		m.slowTimes = keep
+		if len(m.slowTimes) < maxSlowTimestamps {
+			m.slowTimes = append(m.slowTimes, now)
+		}
 		cnt := len(m.slowTimes)
 		m.mu.Unlock()
 		if cnt >= m.cfg.SlowQueriesPerMin {
@@ -286,33 +309,33 @@ func (m *Monitor) ProcessPostgresLogLine(line string) {
 				Details:  fmt.Sprintf("PostgreSQL query duration=%.1f ms (threshold %.1f ms)", durMs, threshMs),
 				DedupKey: "pg_slow_dur",
 			})
-		}
-		m.mu.Lock()
-		if len(m.pgSlowTimes) < maxSlowTimestamps {
-			m.pgSlowTimes = append(m.pgSlowTimes, now)
-		}
-		cutoff := now.Add(-1 * time.Minute)
-		keep := m.pgSlowTimes[:0]
-		for _, t := range m.pgSlowTimes {
-			if t.After(cutoff) {
-				keep = append(keep, t)
+			m.mu.Lock()
+			cutoff := now.Add(-1 * time.Minute)
+			keep := m.pgSlowTimes[:0]
+			for _, t := range m.pgSlowTimes {
+				if t.After(cutoff) {
+					keep = append(keep, t)
+				}
 			}
-		}
-		m.pgSlowTimes = keep
-		cnt := len(m.pgSlowTimes)
-		m.mu.Unlock()
-		rateThresh := m.cfg.SlowQueriesPerMin
-		if rateThresh <= 0 {
-			rateThresh = 20
-		}
-		if cnt >= rateThresh {
-			m.disp.Emit(alert.Event{
-				RuleID:   "DB-04",
-				Severity: "P1",
-				Title:    "PostgreSQL Slow Query Rate Burst",
-				Details:  fmt.Sprintf("%d slow PostgreSQL queries in the last 60s (threshold %d)", cnt, rateThresh),
-				DedupKey: "pg_slow_rate",
-			})
+			m.pgSlowTimes = keep
+			if len(m.pgSlowTimes) < maxSlowTimestamps {
+				m.pgSlowTimes = append(m.pgSlowTimes, now)
+			}
+			cnt := len(m.pgSlowTimes)
+			m.mu.Unlock()
+			rateThresh := m.cfg.SlowQueriesPerMin
+			if rateThresh <= 0 {
+				rateThresh = 20
+			}
+			if cnt >= rateThresh {
+				m.disp.Emit(alert.Event{
+					RuleID:   "DB-04",
+					Severity: "P1",
+					Title:    "PostgreSQL Slow Query Rate Burst",
+					Details:  fmt.Sprintf("%d slow PostgreSQL queries in the last 60s (threshold %d)", cnt, rateThresh),
+					DedupKey: "pg_slow_rate",
+				})
+			}
 		}
 	}
 	if kw := rePGDangerousSQL.FindString(line); kw != "" {

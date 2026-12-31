@@ -79,6 +79,15 @@ struct {
 	__type(value, __u64);
 } ringbuf_drops SEC(".maps");
 
+// Per-event-class drop counters indexed by EVENT_* kind (0..15) so userspace can see
+// exactly which sensor class lost telemetry under ring-buffer pressure.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 16);
+	__type(key, __u32);
+	__type(value, __u64);
+} ringbuf_drops_by_type SEC(".maps");
+
 struct exec_event {
 	__u32 kind; // EVENT_EXEC (1)
 	__u32 pid;
@@ -199,18 +208,42 @@ struct __sk_buff {
 	__u32 family;
 };
 
-static __inline void count_drop(void) {
-	__u32 k = 0;
-	__u64 *cnt = bpf_map_lookup_elem(&ringbuf_drops, &k);
+static __inline void count_drop(__u32 kind) {
+	__u32 k0 = 0;
+	__u64 *cnt = bpf_map_lookup_elem(&ringbuf_drops, &k0);
 	if (cnt) {
 		__sync_fetch_and_add(cnt, 1);
 	}
+	if (kind < 16) {
+		__u32 tk = kind;
+		__u64 *tcnt = bpf_map_lookup_elem(&ringbuf_drops_by_type, &tk);
+		if (tcnt) {
+			__sync_fetch_and_add(tcnt, 1);
+		}
+	}
+}
+
+static __inline int is_monitored_file_open_comm(const char comm[COMM_LEN]) {
+	// Scope lsm/file_open in kernel to known offensive/recon tool names so routine
+	// filesystem activity (ls, nginx, mysqld, etc.) never floods the shared ring buffer.
+	if (comm[0] == 'n' && comm[1] == 'm' && comm[2] == 'a' && comm[3] == 'p' && comm[4] == '\0') return 1;
+	if (comm[0] == 'n' && comm[1] == 'c' && (comm[2] == '\0' || (comm[2] == 'a' && comm[3] == 't' && comm[4] == '\0'))) return 1;
+	if (comm[0] == 's' && comm[1] == 'q' && comm[2] == 'l' && comm[3] == 'm' && comm[4] == 'a' && comm[5] == 'p' && comm[6] == '\0') return 1;
+	if (comm[0] == 's' && comm[1] == 'o' && comm[2] == 'c' && comm[3] == 'a' && comm[4] == 't' && comm[5] == '\0') return 1;
+	if (comm[0] == 'm' && comm[1] == 'a' && comm[2] == 's' && comm[3] == 's' && comm[4] == 'c' && comm[5] == 'a' && comm[6] == 'n' && comm[7] == '\0') return 1;
+	if (comm[0] == 'f' && comm[1] == 'f' && comm[2] == 'u' && comm[3] == 'f' && comm[4] == '\0') return 1;
+	if (comm[0] == 'h' && comm[1] == 'y' && comm[2] == 'd' && comm[3] == 'r' && comm[4] == 'a' && comm[5] == '\0') return 1;
+	if (comm[0] == 'c' && comm[1] == 'h' && comm[2] == 'i' && comm[3] == 's' && comm[4] == 'e' && comm[5] == 'l' && comm[6] == '\0') return 1;
+	if (comm[0] == 'r' && comm[1] == 'c' && comm[2] == 'l' && comm[3] == 'o' && comm[4] == 'n' && comm[5] == 'e' && comm[6] == '\0') return 1;
+	if (comm[0] == 'n' && comm[1] == 'u' && comm[2] == 'c' && comm[3] == 'l' && comm[4] == 'e' && comm[5] == 'i' && comm[6] == '\0') return 1;
+	if (comm[0] == 'g' && comm[1] == 'o' && comm[2] == 'b' && comm[3] == 'u' && comm[4] == 's' && comm[5] == 't' && comm[6] == 'e' && comm[7] == 'r' && comm[8] == '\0') return 1;
+	return 0;
 }
 
 static __inline void emit_simple(__u32 kind, __u32 arg0, __u32 arg1) {
 	struct simple_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
 	if (!ev) {
-		count_drop();
+		count_drop(kind);
 		return;
 	}
 	__builtin_memset(ev, 0, sizeof(*ev));
@@ -227,7 +260,7 @@ SEC("tracepoint/syscalls/sys_enter_execve")
 int handle_execve(struct sys_enter_execve_ctx *ctx) {
 	struct exec_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
 	if (!ev) {
-		count_drop();
+		count_drop(EVENT_EXEC);
 		return 0;
 	}
 	__builtin_memset(ev, 0, sizeof(*ev));
@@ -278,7 +311,7 @@ int handle_connect(struct sys_enter_connect_ctx *ctx) {
 
 	struct connect_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
 	if (!ev) {
-		count_drop();
+		count_drop(EVENT_CONNECT);
 		return 0;
 	}
 	__builtin_memset(ev, 0, sizeof(*ev));
@@ -347,9 +380,10 @@ int handle_cgroup_egress(struct __sk_buff *skb) {
 	if (hit) {
 		struct simple_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
 		if (!ev) {
-			count_drop();
+			count_drop(EVENT_IOC_EGRESS);
 			return 1;
 		}
+		__builtin_memset(ev, 0, sizeof(*ev));
 		ev->kind = EVENT_IOC_EGRESS;
 		ev->pid = 0;
 		ev->uid = 0;
@@ -384,6 +418,13 @@ SEC("lsm/file_open")
 int handle_lsm_file_open(const __u64 *ctx) {
 	int ret = (int)ctx[1];
 	if (ret != 0) {
+		return ret;
+	}
+	char comm[COMM_LEN] = {};
+	if (bpf_get_current_comm(comm, sizeof(comm)) != 0) {
+		return ret;
+	}
+	if (!is_monitored_file_open_comm(comm)) {
 		return ret;
 	}
 	emit_simple(EVENT_LSM_FILE_OPEN, 0, 0);

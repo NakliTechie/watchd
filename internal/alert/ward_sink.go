@@ -41,17 +41,19 @@ type WardSignal struct {
 // File and webhook delivery are tracked independently per event ID so webhook retries never
 // duplicate local file appends and file errors do not block webhook delivery.
 type WardSink struct {
-	cfg           config.WardSinkCfg
-	client        *http.Client
-	mu            sync.Mutex
-	fileWritten   map[string]struct{}
-	fileOrder     []string
-	webhookSent   map[string]struct{}
-	webhookOrder  []string
+	name         string
+	cfg          config.WardSinkCfg
+	client       *http.Client
+	mu           sync.Mutex
+	fileWritten  map[string]struct{}
+	fileOrder    []string
+	webhookSent  map[string]struct{}
+	webhookOrder []string
 }
 
 func NewWardSink(cfg config.WardSinkCfg) *WardSink {
 	return &WardSink{
+		name:        "ward",
 		cfg:         cfg,
 		client:      &http.Client{Timeout: 5 * time.Second},
 		fileWritten: make(map[string]struct{}),
@@ -59,7 +61,36 @@ func NewWardSink(cfg config.WardSinkCfg) *WardSink {
 	}
 }
 
-func (w *WardSink) Name() string { return "ward" }
+// NewWardFileSink constructs a dedicated Ward JSONL file worker sink so slow storage never blocks webhook delivery.
+func NewWardFileSink(cfg config.WardSinkCfg) *WardSink {
+	return &WardSink{
+		name:        "ward_file",
+		cfg:         config.WardSinkCfg{SignalsFile: cfg.SignalsFile},
+		fileWritten: make(map[string]struct{}),
+		webhookSent: make(map[string]struct{}),
+	}
+}
+
+// NewWardWebhookSink constructs a dedicated Ward HTTP webhook worker sink independent of file I/O.
+func NewWardWebhookSink(cfg config.WardSinkCfg) *WardSink {
+	return &WardSink{
+		name: "ward_webhook",
+		cfg: config.WardSinkCfg{
+			WebhookURL:     cfg.WebhookURL,
+			BearerTokenEnv: cfg.BearerTokenEnv,
+		},
+		client:      &http.Client{Timeout: 5 * time.Second},
+		fileWritten: make(map[string]struct{}),
+		webhookSent: make(map[string]struct{}),
+	}
+}
+
+func (w *WardSink) Name() string {
+	if w.name != "" {
+		return w.name
+	}
+	return "ward"
+}
 
 func mapEventToWardSignal(ev Event) WardSignal {
 	sev := "medium"
@@ -159,20 +190,29 @@ func (w *WardSink) Send(ctx context.Context, ev Event) error {
 		return err
 	}
 
-	var errs []error
+	var (
+		wg      sync.WaitGroup
+		errMu   sync.Mutex
+		errs    []error
+		addErr  = func(e error) { errMu.Lock(); errs = append(errs, e); errMu.Unlock() }
+	)
 
 	if w.cfg.SignalsFile != "" {
 		w.mu.Lock()
 		_, alreadyWritten := w.fileWritten[sig.ID]
 		w.mu.Unlock()
 		if !alreadyWritten {
-			if err := w.appendFile(payload); err != nil {
-				errs = append(errs, fmt.Errorf("ward signals_file: %w", err))
-			} else {
-				w.mu.Lock()
-				recordBoundedID(w.fileWritten, &w.fileOrder, sig.ID)
-				w.mu.Unlock()
-			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := w.appendFileCtx(ctx, payload); err != nil {
+					addErr(fmt.Errorf("ward signals_file: %w", err))
+				} else {
+					w.mu.Lock()
+					recordBoundedID(w.fileWritten, &w.fileOrder, sig.ID)
+					w.mu.Unlock()
+				}
+			}()
 		}
 	}
 
@@ -181,17 +221,38 @@ func (w *WardSink) Send(ctx context.Context, ev Event) error {
 		_, alreadySent := w.webhookSent[sig.ID]
 		w.mu.Unlock()
 		if !alreadySent {
-			if err := w.postWebhook(ctx, payload); err != nil {
-				errs = append(errs, fmt.Errorf("ward webhook: %w", err))
-			} else {
-				w.mu.Lock()
-				recordBoundedID(w.webhookSent, &w.webhookOrder, sig.ID)
-				w.mu.Unlock()
-			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := w.postWebhook(ctx, payload); err != nil {
+					addErr(fmt.Errorf("ward webhook: %w", err))
+				} else {
+					w.mu.Lock()
+					recordBoundedID(w.webhookSent, &w.webhookOrder, sig.ID)
+					w.mu.Unlock()
+				}
+			}()
 		}
 	}
 
+	wg.Wait()
 	return errors.Join(errs...)
+}
+
+func (w *WardSink) appendFileCtx(ctx context.Context, line []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- w.appendFile(line)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (w *WardSink) postWebhook(ctx context.Context, payload []byte) error {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -178,6 +179,19 @@ func SanitizeURL(raw string) string {
 	return u.String()
 }
 
+// sanitizeURLError strips credentials and query strings from any *url.Error in err's chain
+// so signed URLs (S3/GCS tokens, SAS tokens, basic auth) never leak into alerts or status files.
+func sanitizeURLError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("%s %q: %w", ue.Op, SanitizeURL(ue.URL), sanitizeURLError(ue.Err))
+	}
+	return err
+}
+
 // LoadAndCompileDir validates and compiles all *.json files in dir.
 // If dir is explicitly set and does not exist, or ANY file has invalid JSON/regex/schema,
 // an error is returned and nothing is swapped.
@@ -216,12 +230,12 @@ func FetchAndCompileURL(ctx context.Context, rawURL, expectedSHA256 string) (*Co
 	safeURL := SanitizeURL(rawURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("bundle request %s: %w", safeURL, err)
+		return nil, fmt.Errorf("bundle request %s: %w", safeURL, sanitizeURLError(err))
 	}
 	c := &http.Client{Timeout: 10 * time.Second}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("bundle fetch %s: %w", safeURL, err)
+		return nil, fmt.Errorf("bundle fetch %s: %w", safeURL, sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
@@ -229,7 +243,7 @@ func FetchAndCompileURL(ctx context.Context, rawURL, expectedSHA256 string) (*Co
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
 	if err != nil {
-		return nil, fmt.Errorf("bundle read %s: %w", safeURL, err)
+		return nil, fmt.Errorf("bundle read %s: %w", safeURL, sanitizeURLError(err))
 	}
 	if expectedSHA256 != "" {
 		sum := sha256.Sum256(data)
@@ -256,6 +270,11 @@ func mergeBundleJSON(cb *CompiledBundle, data []byte, src string) error {
 		cb.Version = rb.Version
 	}
 	for _, r := range rb.RegexRules {
+		r.ID = strings.TrimSpace(r.ID)
+		r.Severity = strings.TrimSpace(r.Severity)
+		r.LogType = strings.TrimSpace(r.LogType)
+		r.MatchField = strings.TrimSpace(r.MatchField)
+		r.FeedSource = strings.TrimSpace(r.FeedSource)
 		if r.ID == "" || r.Pattern == "" {
 			return fmt.Errorf("rule in %s missing id or pattern", src)
 		}

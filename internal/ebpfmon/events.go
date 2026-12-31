@@ -110,37 +110,67 @@ type IOCSyncStats struct {
 	Errors    int `json:"errors"`
 }
 
+// EventKindName returns a stable human-readable name for a kernel event kind ID.
+func EventKindName(kind uint32) string {
+	switch kind {
+	case EventKindExec:
+		return "exec"
+	case EventKindConnect:
+		return "connect"
+	case EventKindModuleLoad:
+		return "module_load"
+	case EventKindBPFLoad:
+		return "bpf_load"
+	case EventKindPtrace:
+		return "ptrace"
+	case EventKindRawSocket:
+		return "raw_socket"
+	case EventKindIOCEgress:
+		return "ioc_egress"
+	case EventKindLSMPtrace:
+		return "lsm_ptrace"
+	case EventKindLSMFileOpen:
+		return "lsm_file_open"
+	case EventKindLSMSocketConnect:
+		return "lsm_socket_connect"
+	default:
+		return fmt.Sprintf("kind_%d", kind)
+	}
+}
+
 // SensorHealthSnapshot captures the runtime health and coverage state of kernel eBPF sensors.
 type SensorHealthSnapshot struct {
-	Enabled          bool              `json:"enabled"`
-	Active           bool              `json:"active"`
-	FallbackMode     string            `json:"fallback_mode,omitempty"`
-	AttachedPrograms []string          `json:"attached_programs,omitempty"`
-	FailedPrograms   map[string]string `json:"failed_programs,omitempty"`
-	IOCSync          IOCSyncStats      `json:"ioc_sync"`
-	LastReadAt       string            `json:"last_read_at,omitempty"`
-	EventsDispatched int64             `json:"events_dispatched"`
-	DecodeErrors     int64             `json:"decode_errors"`
-	ReadErrors       int64             `json:"read_errors"`
-	RingbufDrops     uint64            `json:"ringbuf_drops"`
-	LastError        string            `json:"last_error,omitempty"`
+	Enabled            bool              `json:"enabled"`
+	Active             bool              `json:"active"`
+	FallbackMode       string            `json:"fallback_mode,omitempty"`
+	AttachedPrograms   []string          `json:"attached_programs,omitempty"`
+	FailedPrograms     map[string]string `json:"failed_programs,omitempty"`
+	IOCSync            IOCSyncStats      `json:"ioc_sync"`
+	LastReadAt         string            `json:"last_read_at,omitempty"`
+	EventsDispatched   int64             `json:"events_dispatched"`
+	DecodeErrors       int64             `json:"decode_errors"`
+	ReadErrors         int64             `json:"read_errors"`
+	RingbufDrops       uint64            `json:"ringbuf_drops"`
+	RingbufDropsByType map[string]uint64 `json:"ringbuf_drops_by_type,omitempty"`
+	LastError          string            `json:"last_error,omitempty"`
 }
 
 // HealthRegistry tracks live eBPF attachment, IOC sync, decode errors, and ringbuf drop counters.
 type HealthRegistry struct {
-	mu               sync.Mutex
-	enabled          bool
-	active           bool
-	fallbackMode     string
-	attachedPrograms map[string]bool
-	failedPrograms   map[string]string
-	iocSync          IOCSyncStats
-	lastReadAt       time.Time
-	eventsDispatched int64
-	decodeErrors     int64
-	readErrors       int64
-	ringbufDrops     uint64
-	lastError        string
+	mu                 sync.Mutex
+	enabled            bool
+	active             bool
+	fallbackMode       string
+	attachedPrograms   map[string]bool
+	failedPrograms     map[string]string
+	iocSync            IOCSyncStats
+	lastReadAt         time.Time
+	eventsDispatched   int64
+	decodeErrors       int64
+	readErrors         int64
+	ringbufDrops       uint64
+	ringbufDropsByType map[string]uint64
+	lastError          string
 }
 
 func NewHealthRegistry(enabled bool) *HealthRegistry {
@@ -233,6 +263,25 @@ func (h *HealthRegistry) SetRingbufDrops(drops uint64) {
 	h.ringbufDrops = drops
 }
 
+func (h *HealthRegistry) SetRingbufDropsByType(byType map[string]uint64) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(byType) == 0 {
+		h.ringbufDropsByType = nil
+		return
+	}
+	cp := make(map[string]uint64, len(byType))
+	for k, v := range byType {
+		if v > 0 {
+			cp[k] = v
+		}
+	}
+	h.ringbufDropsByType = cp
+}
+
 func (h *HealthRegistry) Snapshot() SensorHealthSnapshot {
 	if h == nil {
 		return SensorHealthSnapshot{}
@@ -255,19 +304,27 @@ func (h *HealthRegistry) Snapshot() SensorHealthSnapshot {
 	if !h.lastReadAt.IsZero() {
 		lastRead = h.lastReadAt.UTC().Format(time.RFC3339)
 	}
+	var dropsByType map[string]uint64
+	if len(h.ringbufDropsByType) > 0 {
+		dropsByType = make(map[string]uint64, len(h.ringbufDropsByType))
+		for k, v := range h.ringbufDropsByType {
+			dropsByType[k] = v
+		}
+	}
 	return SensorHealthSnapshot{
-		Enabled:          h.enabled,
-		Active:           h.active,
-		FallbackMode:     h.fallbackMode,
-		AttachedPrograms: attached,
-		FailedPrograms:   failed,
-		IOCSync:          h.iocSync,
-		LastReadAt:       lastRead,
-		EventsDispatched: h.eventsDispatched,
-		DecodeErrors:     h.decodeErrors,
-		ReadErrors:       h.readErrors,
-		RingbufDrops:     h.ringbufDrops,
-		LastError:        h.lastError,
+		Enabled:            h.enabled,
+		Active:             h.active,
+		FallbackMode:       h.fallbackMode,
+		AttachedPrograms:   attached,
+		FailedPrograms:     failed,
+		IOCSync:            h.iocSync,
+		LastReadAt:         lastRead,
+		EventsDispatched:   h.eventsDispatched,
+		DecodeErrors:       h.decodeErrors,
+		ReadErrors:         h.readErrors,
+		RingbufDrops:       h.ringbufDrops,
+		RingbufDropsByType: dropsByType,
+		LastError:          h.lastError,
 	}
 }
 

@@ -87,24 +87,39 @@ var (
 	}
 )
 
-// EvaluateV12ExecProcess evaluates a single process (from eBPF sys_enter_execve or /proc)
+// EvaluateV12ExecProcess evaluates a single process (from /proc polling)
 // against HOST-23 (fileless memfd), HOST-24 (web/DB worker spawning shell),
-// HOST-25 (kernel module load), and HOST-29 (container escape & log clearing).
+// HOST-25 (kernel module load), HOST-29 (container escape & log clearing), and HOST-32..35.
 func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdline string) {
+	m.EvaluateV12ExecProcessWithOutcome(pid, comm, parentComm, filename, cmdline, "unknown")
+}
+
+// EvaluateV12ExecProcessWithOutcome evaluates a single process with an explicit outcome
+// ("attempted" for eBPF sys_enter_execve entry hooks, "unknown" for /proc snapshots) so
+// syscall-entry alerts never overstate unconfirmed execution or completed system changes.
+func (m *Monitor) EvaluateV12ExecProcessWithOutcome(pid, comm, parentComm, filename, cmdline, outcome string) {
 	baseComm := strings.ToLower(filepath.Base(strings.TrimSpace(comm)))
 	baseParent := strings.ToLower(filepath.Base(strings.TrimSpace(parentComm)))
 	meta := map[string]string{
 		"asset": "proc:" + baseComm,
 		"pid":   pid,
 	}
+	attempted := outcome == "attempted"
 
 	// HOST-23: Fileless memfd_create / /proc/self/fd execution (T1620)
 	if reMemfdPath.MatchString(filename) || reMemfdPath.MatchString(cmdline) {
+		title := "Fileless Memory-Backed Execution (memfd_create / /proc/fd)"
+		details := fmt.Sprintf("pid=%s comm=%s filename=%q executed from anonymous memory fd", pid, baseComm, filename)
+		if attempted {
+			title = "Fileless Memory-Backed Execution Attempted (memfd_create / /proc/fd)"
+			details = fmt.Sprintf("pid=%s comm=%s filename=%q attempted execve from anonymous memory fd", pid, baseComm, filename)
+		}
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-23",
 			Severity: "P0",
-			Title:    "Fileless Memory-Backed Execution (memfd_create / /proc/fd)",
-			Details:  fmt.Sprintf("pid=%s comm=%s filename=%q executed from anonymous memory fd", pid, baseComm, filename),
+			Outcome:  outcome,
+			Title:    title,
+			Details:  details,
 			DedupKey: "memfd|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})
@@ -112,10 +127,15 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 
 	// HOST-24: Web or database worker spawning an interactive shell (T1505.003)
 	if shellChildComms[baseComm] && webDBParentComms[baseParent] {
+		title := fmt.Sprintf("Web/DB Worker (%s) Spawned Shell (%s)", baseParent, baseComm)
+		if attempted {
+			title = fmt.Sprintf("Web/DB Worker (%s) Attempted Shell Exec (%s)", baseParent, baseComm)
+		}
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-24",
 			Severity: "P0",
-			Title:    fmt.Sprintf("Web/DB Worker (%s) Spawned Shell (%s)", baseParent, baseComm),
+			Outcome:  outcome,
+			Title:    title,
 			Details:  fmt.Sprintf("pid=%s parent=%s child=%s", pid, baseParent, baseComm),
 			DedupKey: "webshell-spawn|" + baseParent + "|" + baseComm + "|" + pid,
 			Meta:     meta,
@@ -127,7 +147,8 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-25",
 			Severity: "P0",
-			Title:    "Kernel Module Load Command Detected (insmod/modprobe)",
+			Outcome:  outcome,
+			Title:    "Kernel Module Load Command Invoked (insmod/modprobe)",
 			Details:  fmt.Sprintf("pid=%s comm=%s invoked kernel module loader", pid, baseComm),
 			DedupKey: "lkm-cmd|" + baseComm + "|" + pid,
 			Meta:     meta,
@@ -139,6 +160,7 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-29",
 			Severity: "P0",
+			Outcome:  outcome,
 			Title:    "Container Escape Primitive Detected",
 			Details:  fmt.Sprintf("pid=%s comm=%s referenced release_agent, container socket, nsenter, or debugfs", pid, baseComm),
 			DedupKey: "container-esc|" + baseComm + "|" + pid,
@@ -151,7 +173,8 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-29",
 			Severity: "P1",
-			Title:    "Log Clearing or Shell History Wiping Detected",
+			Outcome:  outcome,
+			Title:    "Log Clearing or Shell History Wiping Attempted",
 			Details:  fmt.Sprintf("pid=%s comm=%s attempted to truncate/shred /var/log or clear history", pid, baseComm),
 			DedupKey: "log-clear|" + baseComm + "|" + pid,
 			Meta:     meta,
@@ -160,11 +183,18 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 
 	// HOST-32: Dot-hidden executable launched from temp or home directory (e.g. /tmp/.x)
 	if reHiddenExecPath.MatchString(filename) {
+		title := "Hidden Dot-File Binary Executed"
+		details := fmt.Sprintf("pid=%s comm=%s executed hidden path %q", pid, baseComm, filename)
+		if attempted {
+			title = "Hidden Dot-File Binary Execution Attempted"
+			details = fmt.Sprintf("pid=%s comm=%s attempted execve of hidden path %q", pid, baseComm, filename)
+		}
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-32",
 			Severity: "P0",
-			Title:    "Hidden Dot-File Binary Executed",
-			Details:  fmt.Sprintf("pid=%s comm=%s executed hidden path %q", pid, baseComm, filename),
+			Outcome:  outcome,
+			Title:    title,
+			Details:  details,
 			DedupKey: "hidden-exec|" + filename + "|" + pid,
 			Meta:     meta,
 		})
@@ -172,10 +202,15 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 
 	// HOST-33: Linux file capability escalation via setcap
 	if reSetcapDanger.MatchString(cmdline) {
+		title := "Dangerous Linux Capability Assignment Invoked via setcap"
+		if attempted {
+			title = "Dangerous Linux Capability Assignment Attempted via setcap"
+		}
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-33",
 			Severity: "P0",
-			Title:    "Dangerous Linux Capability Assigned via setcap",
+			Outcome:  outcome,
+			Title:    title,
 			Details:  fmt.Sprintf("pid=%s comm=%s invoked setcap with privileged capability", pid, baseComm),
 			DedupKey: "setcap|" + baseComm + "|" + pid,
 			Meta:     meta,
@@ -188,11 +223,16 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 		title := fmt.Sprintf("Coding Agent Launched in Unattended Bypass Mode (%s)", baseComm)
 		if agentParentComms[baseParent] && offensiveChildComms[baseComm] {
 			sev = "P0"
-			title = fmt.Sprintf("Coding Agent (%s) Spawned Offensive/Transfer Tool (%s)", baseParent, baseComm)
+			if attempted {
+				title = fmt.Sprintf("Coding Agent (%s) Attempted Offensive/Transfer Tool Exec (%s)", baseParent, baseComm)
+			} else {
+				title = fmt.Sprintf("Coding Agent (%s) Spawned Offensive/Transfer Tool (%s)", baseParent, baseComm)
+			}
 		}
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-34",
 			Severity: sev,
+			Outcome:  outcome,
 			Title:    title,
 			Details:  fmt.Sprintf("pid=%s parent=%s comm=%s", pid, baseParent, baseComm),
 			DedupKey: "agent-bypass|" + baseParent + "|" + baseComm + "|" + pid,
@@ -205,6 +245,7 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-35",
 			Severity: "P1",
+			Outcome:  outcome,
 			Title:    "Unauthorized LLM Model Weights Download/Staging Detected",
 			Details:  fmt.Sprintf("pid=%s comm=%s downloading or staging model weights (.gguf/.safetensors/ollama/hf)", pid, baseComm),
 			DedupKey: "model-drop|" + baseComm + "|" + pid,
@@ -298,17 +339,20 @@ func (m *Monitor) EvaluateKernelEvent(kind uint32, pid, comm string, arg0, arg1 
 			DedupKey: "lsm-ptrace|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})
-	case 9: // EVENT_LSM_FILE_OPEN (lsm/file_open passive observation telemetry)
-		// Low-noise observation hook; only alert if an offensive tool process triggers unexpected open telemetry.
+	case 9: // EVENT_LSM_FILE_OPEN (lsm/file_open passive observation telemetry — distinct heuristic rule HOST-37)
+		// Low-noise observation hook; never shares HOST-28 (CONFIRMED_HOSTILE FIM) so Ward never promotes it to PRIMARY.
 		if offensiveChildComms[baseComm] {
 			m.disp.Emit(alert.Event{
-				RuleID:   "HOST-28",
-				Severity: "P2",
-				Outcome:  "attempted",
-				Title:    "BPF LSM: Offensive Tool file_open Observed",
-				Details:  fmt.Sprintf("pid=%s comm=%s triggered lsm/file_open", pid, baseComm),
-				DedupKey: "lsm-fopen|" + baseComm + "|" + pid,
-				Meta:     meta,
+				RuleID:        "HOST-37",
+				Severity:      "P2",
+				Verdict:       "SUSPICIOUS_VERIFY",
+				Confidence:    60,
+				EvidenceClass: "HEURISTIC",
+				Outcome:       "attempted",
+				Title:         "BPF LSM: Offensive Tool file_open Observed",
+				Details:       fmt.Sprintf("pid=%s comm=%s triggered lsm/file_open", pid, baseComm),
+				DedupKey:      "lsm-fopen|" + baseComm + "|" + pid,
+				Meta:          meta,
 			})
 		}
 	}

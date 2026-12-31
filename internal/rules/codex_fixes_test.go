@@ -103,9 +103,9 @@ func TestRateWindowDoesNotSaturatePast2000(t *testing.T) {
 	for i := 0; i < 2500; i++ {
 		eng.trackRateSlice(eng.sshAuthFails, "198.51.100.88", 5*time.Minute, t0)
 	}
-	cnt := eng.trackRateSlice(eng.sshAuthFails, "198.51.100.88", 5*time.Minute, t0.Add(2*time.Minute))
-	if cnt != 2501 {
-		t.Fatalf("expected bucketed rateWindow to retain count 2501 past 2000, got %d", cnt)
+	cnt, ok := eng.trackRateSlice(eng.sshAuthFails, "198.51.100.88", 5*time.Minute, t0.Add(2*time.Minute))
+	if !ok || cnt != 2501 {
+		t.Fatalf("expected bucketed rateWindow to retain count 2501 past 2000, got %d (ok=%v)", cnt, ok)
 	}
 }
 

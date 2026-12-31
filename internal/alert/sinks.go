@@ -57,6 +57,8 @@ func enrichVerdict(ev *Event) {
 			conf = 85
 		}
 		setIfEmpty(ev, "SUSPICIOUS_VERIFY", conf, "ANOMALY", "Confirm with Ops/DBA whether this is a legitimate bulk job or maintenance activity; if not, block IP and rotate credentials.")
+	case id == "HOST-37":
+		setIfEmpty(ev, "SUSPICIOUS_VERIFY", 60, "HEURISTIC", "Passive BPF LSM file_open observation from a recon/offensive tool; corroborate with process execution or FIM before containment.")
 	case id == "TEST-ALERT":
 		setIfEmpty(ev, "INFO", 100, "INFO", "Synthetic CLI test alert — no action required.")
 	default:
@@ -441,7 +443,10 @@ func sendSMTPContext(ctx context.Context, addr, host string, auth smtp.Auth, fro
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return c.Quit()
+	// Once DATA closure succeeds, the SMTP server has accepted the message for delivery.
+	// Best-effort QUIT without returning transport errors so accepted emails are never retried/duplicated.
+	_ = c.Quit()
+	return nil
 }
 
 func doOK(c *http.Client, req *http.Request) error {

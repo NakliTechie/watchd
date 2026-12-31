@@ -84,6 +84,12 @@ func (m *Monitor) scanAgenticProcsSnap(procRoot string, snap []procEntry) {
 
 // EvaluateAgenticProcess evaluates a single process (comm, cmdline, optional parentCmd) against HOST-09..15.
 func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
+	m.EvaluateAgenticProcessWithOutcome(pid, comm, cmdline, parentCmd, "unknown")
+}
+
+// EvaluateAgenticProcessWithOutcome evaluates a single process with an explicit outcome
+// ("attempted" for eBPF syscall-entry hooks, "unknown" for /proc snapshots).
+func (m *Monitor) EvaluateAgenticProcessWithOutcome(pid, comm, cmdline, parentCmd, outcome string) {
 	baseComm := strings.ToLower(filepath.Base(strings.TrimSpace(comm)))
 	meta := map[string]string{
 		"asset": "proc:" + baseComm,
@@ -108,6 +114,7 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-09",
 			Severity: sev,
+			Outcome:  outcome,
 			Title:    "Agentic Offensive Framework Staging, Isolation Probe, or Key Append",
 			Details:  fmt.Sprintf("pid=%s comm=%s matched offensive-framework runtime indicator", pid, baseComm),
 			DedupKey: "artex-stage|" + baseComm + "|" + pid,
@@ -120,6 +127,7 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-10",
 			Severity: "P0",
+			Outcome:  outcome,
 			Title:    "SSH Remote Port Forward Using Throwaway Key Under /tmp",
 			Details:  fmt.Sprintf("pid=%s comm=ssh remote forward with ephemeral key path", pid),
 			DedupKey: "ssh-rfwd-tmp|" + pid,
@@ -132,6 +140,7 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-11",
 			Severity: "P0",
+			Outcome:  outcome,
 			Title:    "Shell Using /dev/tcp or /dev/udp Socket",
 			Details:  fmt.Sprintf("pid=%s comm=%s opened bash network pseudo-device", pid, baseComm),
 			DedupKey: "devtcp|" + baseComm + "|" + pid,
@@ -144,6 +153,7 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-12",
 			Severity: "P0",
+			Outcome:  outcome,
 			Title:    "Detached Payload Launched From /tmp via setsid nohup",
 			Details:  fmt.Sprintf("pid=%s comm=%s detached execution from temp path", pid, baseComm),
 			DedupKey: "setsid-tmp|" + pid,
@@ -162,6 +172,7 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-13",
 			Severity: sev,
+			Outcome:  outcome,
 			Title:    "SSH Client Forced to Scripted Password Authentication",
 			Details:  fmt.Sprintf("pid=%s comm=ssh forced PreferredAuthentications=password and PubkeyAuthentication=no", pid),
 			DedupKey: "ssh-pw-force|" + pid,
@@ -174,6 +185,7 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-14",
 			Severity: "P0",
+			Outcome:  outcome,
 			Title:    "Reverse SOCKS / Port-Forward Tunnel Client Detected",
 			Details:  fmt.Sprintf("pid=%s comm=%s matched chisel-style 'client ... R:' arguments", pid, baseComm),
 			DedupKey: "rev-socks|" + baseComm + "|" + pid,
@@ -188,6 +200,7 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 				m.disp.Emit(alert.Event{
 					RuleID:   "HOST-15",
 					Severity: "P0",
+					Outcome:  outcome,
 					Title:    "Crontab Persistence Launched From Cloud Run Command Script",
 					Details:  fmt.Sprintf("pid=%s comm=crontab parent matched %s", pid, p),
 					DedupKey: "cron-runcmd|" + pid,
@@ -203,6 +216,7 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-18",
 			Severity: "P1",
+			Outcome:  outcome,
 			Title:    "Unauthorized Local LLM Server Started on Host",
 			Details:  fmt.Sprintf("pid=%s comm=%s matched local model server pattern", pid, baseComm),
 			DedupKey: "local-llm|" + baseComm + "|" + pid,
@@ -308,7 +322,7 @@ func (m *Monitor) EvaluateOutboundConnectWithOutcome(pid, comm, remIP string, re
 	}
 
 	// HOST-30: Kernel-level cloud IMDS connect (169.254.169.254) from non-allowlisted process
-	if remIP == "169.254.169.254" && !imdsAllowComms[lowComm] {
+	if m.cfg.WatchCloudMetadata && remIP == "169.254.169.254" && !imdsAllowComms[lowComm] {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-30",
 			Severity: "P0",
@@ -324,7 +338,7 @@ func (m *Monitor) EvaluateOutboundConnectWithOutcome(pid, comm, remIP string, re
 		})
 	}
 
-	if isSSHD && !isNonPublicIP(remIP) && !m.allowedExt[remIP] {
+	if m.cfg.WatchAgenticProcs && isSSHD && !isNonPublicIP(remIP) && !m.allowedExt[remIP] {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-16",
 			Severity: "P1",
@@ -340,7 +354,7 @@ func (m *Monitor) EvaluateOutboundConnectWithOutcome(pid, comm, remIP string, re
 		})
 	}
 
-	if isSprayTool && adminPorts[remPort] && isRFC1918(remIP) {
+	if m.cfg.WatchAgenticProcs && isSprayTool && adminPorts[remPort] && isRFC1918(remIP) {
 		thresh := m.cfg.InternalSprayThreshold
 		if thresh <= 0 {
 			thresh = 10

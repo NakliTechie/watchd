@@ -46,9 +46,9 @@ func TestCodexStressWindowMapEvictionAndInnerCap(t *testing.T) {
 	wg.Wait()
 
 	eng.mu.Lock()
-	outerLen := len(eng.sprayAccts)
+	outerLen := eng.sprayAccts.len()
 	innerLen := 0
-	if ws := eng.sprayAccts["203.0.113.1"]; ws != nil {
+	if ws, ok := eng.sprayAccts.get("203.0.113.1"); ok && ws != nil {
 		innerLen = len(ws.entries)
 	}
 	eng.mu.Unlock()
