@@ -148,16 +148,21 @@ type ThresholdsCfg struct {
 }
 
 type DBMonitorCfg struct {
-	Enabled             bool     `json:"enabled"`
-	SlowLogPath         string   `json:"slow_log_path"`
-	RowsExaminedAlert   int64    `json:"rows_examined_alert"`
-	SlowQueriesPerMin   int      `json:"slow_queries_per_min"`
-	PollMySQLStatus     bool     `json:"poll_mysql_status"`
-	MySQLCommand        []string `json:"mysql_command"`
-	PollIntervalSeconds int      `json:"poll_interval_seconds"`
-	QPSSpikeMultiplier  float64  `json:"qps_spike_multiplier"`
-	BytesSentMBPerMin   float64  `json:"bytes_sent_mb_per_min"`
-	ConnSpikeMultiplier float64  `json:"conn_spike_multiplier"`
+	Enabled                 bool     `json:"enabled"`
+	SlowLogPath             string   `json:"slow_log_path"`
+	RowsExaminedAlert       int64    `json:"rows_examined_alert"`
+	SlowQueriesPerMin       int      `json:"slow_queries_per_min"`
+	PollMySQLStatus         bool     `json:"poll_mysql_status"`
+	MySQLCommand            []string `json:"mysql_command"`
+	PostgresLogPath         string   `json:"postgres_log_path"`
+	PostgresDurationAlertMs float64  `json:"postgres_duration_alert_ms"`
+	PollPostgresActivity    bool     `json:"poll_postgres_activity"`
+	PostgresCommand         []string `json:"postgres_command"`
+	PostgresActiveAlert     int      `json:"postgres_active_alert"`
+	PollIntervalSeconds     int      `json:"poll_interval_seconds"`
+	QPSSpikeMultiplier      float64  `json:"qps_spike_multiplier"`
+	BytesSentMBPerMin       float64  `json:"bytes_sent_mb_per_min"`
+	ConnSpikeMultiplier     float64  `json:"conn_spike_multiplier"`
 }
 
 type HostMonitorCfg struct {
@@ -242,14 +247,17 @@ func Default() *Config {
 			Nginx4xxBurstPerMin:       30,
 		},
 		DBMonitor: DBMonitorCfg{
-			Enabled:             false,
-			RowsExaminedAlert:   100000,
-			SlowQueriesPerMin:   20,
-			MySQLCommand:        []string{"mysql", "-N", "-B", "-e", "SHOW GLOBAL STATUS"},
-			PollIntervalSeconds: 30,
-			QPSSpikeMultiplier:  4.0,
-			BytesSentMBPerMin:   50.0,
-			ConnSpikeMultiplier: 3.0,
+			Enabled:                 false,
+			RowsExaminedAlert:       100000,
+			SlowQueriesPerMin:       20,
+			MySQLCommand:            []string{"mysql", "-N", "-B", "-e", "SHOW GLOBAL STATUS"},
+			PostgresDurationAlertMs: 5000,
+			PostgresCommand:         []string{"psql", "-t", "-A", "-c", "SELECT count(*), count(*) FILTER (WHERE state='active'), count(*) FILTER (WHERE wait_event_type='Lock') FROM pg_stat_activity"},
+			PostgresActiveAlert:     50,
+			PollIntervalSeconds:     30,
+			QPSSpikeMultiplier:      4.0,
+			BytesSentMBPerMin:       50.0,
+			ConnSpikeMultiplier:     3.0,
 		},
 		HostMonitor: HostMonitorCfg{
 			Enabled:                  true,

@@ -74,6 +74,26 @@ func Run(ctx context.Context, hm *hostmon.Monitor) error {
 		}
 	}
 
+	// Best-effort cgroup_skb/egress IOC indicator-map attachment (Linux cgroup v2)
+	if p := coll.Programs["handle_cgroup_egress"]; p != nil {
+		if l, err := link.AttachCgroup(link.CgroupOptions{
+			Path:    "/sys/fs/cgroup",
+			Attach:  ebpf.AttachCGroupInetEgress,
+			Program: p,
+		}); err == nil {
+			extraLinks = append(extraLinks, l)
+		}
+	}
+
+	// Best-effort BPF LSM attachments (requires kernel booted with lsm=...,bpf)
+	for _, lsmProg := range []string{"handle_lsm_ptrace", "handle_lsm_file_open", "handle_lsm_socket_connect"} {
+		if p := coll.Programs[lsmProg]; p != nil {
+			if l, err := link.AttachLSM(link.LSMOptions{Program: p}); err == nil {
+				extraLinks = append(extraLinks, l)
+			}
+		}
+	}
+
 	rd, err := ringbuf.NewReader(eventsMap)
 	if err != nil {
 		return fmt.Errorf("open ringbuf reader: %w", err)

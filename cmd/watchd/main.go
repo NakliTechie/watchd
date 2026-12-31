@@ -75,6 +75,8 @@ func main() {
 		cmdReload(os.Args[2:])
 	case "status":
 		cmdStatus(os.Args[2:])
+	case "manifest":
+		cmdManifest()
 	case "version", "-version", "--version":
 		fmt.Printf("watchd v%s\n", version)
 	case "-h", "--help", "help":
@@ -100,6 +102,7 @@ Usage:
   watchd test-alert -config <path> [-severity <P0|P1|P2>]
   watchd reload     [-config <path>] [-pidfile <path>]
   watchd status     [-config <path>] [-statusfile <path>]
+  watchd manifest
   watchd version
 `, version)
 }

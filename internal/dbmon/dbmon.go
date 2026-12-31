@@ -19,8 +19,10 @@ import (
 const maxSlowTimestamps = 5000
 
 var (
-	reRowsExamined = regexp.MustCompile(`Rows_examined:\s*(\d+)`)
-	reDangerousSQL = regexp.MustCompile(`(?i)\b(information_schema|into\s+outfile|into\s+dumpfile|load_file\s*\()`)
+	reRowsExamined   = regexp.MustCompile(`Rows_examined:\s*(\d+)`)
+	reDangerousSQL   = regexp.MustCompile(`(?i)\b(information_schema|into\s+outfile|into\s+dumpfile|load_file\s*\()`)
+	rePGDurationMs   = regexp.MustCompile(`(?i)duration:\s*([0-9]+(?:\.[0-9]+)?)\s*ms`)
+	rePGDangerousSQL = regexp.MustCompile(`(?i)\b(copy\s+.*\s+to\s+program|pg_read_file\s*\(|pg_ls_dir\s*\(|pg_sleep\s*\(|lo_import\s*\(|lo_export\s*\()`)
 )
 
 type Monitor struct {
@@ -29,11 +31,13 @@ type Monitor struct {
 	linesScanned atomic.Int64
 	mu           sync.Mutex
 	slowTimes    []time.Time
+	pgSlowTimes  []time.Time
 	lastQ        float64
 	lastBytes    float64
 	lastPoll     time.Time
 	qpsHistory   []float64
 	conHistory   []float64
+	pgConHistory []float64
 }
 
 func New(cfg config.DBMonitorCfg, disp *alert.Dispatcher) *Monitor {
@@ -62,6 +66,20 @@ func (m *Monitor) Run(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			m.pollStatusLoop(ctx)
+		}()
+	}
+	if m.cfg.PostgresLogPath != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tailer.Tail(ctx, m.cfg.PostgresLogPath, m.ProcessPostgresLogLine)
+		}()
+	}
+	if m.cfg.PollPostgresActivity && len(m.cfg.PostgresCommand) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.pollPostgresLoop(ctx)
 		}()
 	}
 	wg.Wait()
@@ -224,4 +242,154 @@ func mean(s []float64) float64 {
 		sum += v
 	}
 	return sum / float64(len(s))
+}
+
+// ProcessPostgresLogLine inspects a PostgreSQL server log line for slow-query spikes and dangerous SQL (DB-04).
+func (m *Monitor) ProcessPostgresLogLine(line string) {
+	m.linesScanned.Add(1)
+	now := time.Now()
+	if mm := rePGDurationMs.FindStringSubmatch(line); len(mm) == 2 {
+		durMs, _ := strconv.ParseFloat(mm[1], 64)
+		threshMs := m.cfg.PostgresDurationAlertMs
+		if threshMs <= 0 {
+			threshMs = 5000
+		}
+		if durMs >= threshMs {
+			m.disp.Emit(alert.Event{
+				RuleID:   "DB-04",
+				Severity: "P1",
+				Title:    "PostgreSQL Slow Query Spike (duration)",
+				Details:  fmt.Sprintf("PostgreSQL query duration=%.1f ms (threshold %.1f ms)", durMs, threshMs),
+				DedupKey: "pg_slow_dur",
+			})
+		}
+		m.mu.Lock()
+		if len(m.pgSlowTimes) < maxSlowTimestamps {
+			m.pgSlowTimes = append(m.pgSlowTimes, now)
+		}
+		cutoff := now.Add(-1 * time.Minute)
+		keep := m.pgSlowTimes[:0]
+		for _, t := range m.pgSlowTimes {
+			if t.After(cutoff) {
+				keep = append(keep, t)
+			}
+		}
+		m.pgSlowTimes = keep
+		cnt := len(m.pgSlowTimes)
+		m.mu.Unlock()
+		rateThresh := m.cfg.SlowQueriesPerMin
+		if rateThresh <= 0 {
+			rateThresh = 20
+		}
+		if cnt >= rateThresh {
+			m.disp.Emit(alert.Event{
+				RuleID:   "DB-04",
+				Severity: "P1",
+				Title:    "PostgreSQL Slow Query Rate Burst",
+				Details:  fmt.Sprintf("%d slow PostgreSQL queries in the last 60s (threshold %d)", cnt, rateThresh),
+				DedupKey: "pg_slow_rate",
+			})
+		}
+	}
+	if kw := rePGDangerousSQL.FindString(line); kw != "" {
+		m.disp.Emit(alert.Event{
+			RuleID:   "DB-04",
+			Severity: "P0",
+			Title:    "Dangerous PostgreSQL Statement (COPY TO PROGRAM / pg_read_file / pg_sleep)",
+			Details:  fmt.Sprintf("Matched dangerous PostgreSQL pattern %q", strings.TrimSpace(kw)),
+			DedupKey: "pg_dangerous|" + strings.ToLower(strings.TrimSpace(kw)),
+		})
+	}
+}
+
+func (m *Monitor) pollPostgresLoop(ctx context.Context) {
+	interval := time.Duration(m.cfg.PollIntervalSeconds) * time.Second
+	if interval < 5*time.Second {
+		interval = 30 * time.Second
+	}
+	tk := time.NewTicker(interval)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			pollCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			out, err := exec.CommandContext(pollCtx, m.cfg.PostgresCommand[0], m.cfg.PostgresCommand[1:]...).Output()
+			cancel()
+			if err != nil {
+				continue
+			}
+			m.EvaluatePostgresActivity(string(out), time.Now())
+		}
+	}
+}
+
+// EvaluatePostgresActivity parses `psql -t -A` output (`total|active|locked`) from pg_stat_activity (DB-05).
+func (m *Monitor) EvaluatePostgresActivity(output string, now time.Time) {
+	line := strings.TrimSpace(output)
+	if line == "" {
+		return
+	}
+	parts := strings.Split(line, "|")
+	if len(parts) < 2 {
+		parts = strings.Fields(line)
+	}
+	if len(parts) < 2 {
+		return
+	}
+	total, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	active, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	if err1 != nil || err2 != nil {
+		return
+	}
+	var locked float64
+	if len(parts) >= 3 {
+		locked, _ = strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
+	}
+
+	activeThresh := float64(m.cfg.PostgresActiveAlert)
+	if activeThresh <= 0 {
+		activeThresh = 50
+	}
+	if active >= activeThresh {
+		m.disp.Emit(alert.Event{
+			RuleID:   "DB-05",
+			Severity: "P1",
+			Title:    "PostgreSQL Active Query Spike (pg_stat_activity)",
+			Details:  fmt.Sprintf("pg_stat_activity active=%.0f total=%.0f locked=%.0f (threshold %.0f)", active, total, locked, activeThresh),
+			DedupKey: "pg_active_spike",
+		})
+	}
+	if locked >= 10 {
+		m.disp.Emit(alert.Event{
+			RuleID:   "DB-05",
+			Severity: "P1",
+			Title:    "PostgreSQL Lock Contention Storm (pg_stat_activity)",
+			Details:  fmt.Sprintf("pg_stat_activity lock-waiting sessions=%.0f (total=%.0f)", locked, total),
+			DedupKey: "pg_lock_storm",
+		})
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if total > 0 {
+		if len(m.pgConHistory) >= 5 {
+			avg := mean(m.pgConHistory)
+			mult := m.cfg.ConnSpikeMultiplier
+			if mult <= 0 {
+				mult = 3.0
+			}
+			if avg > 5 && total > avg*mult {
+				m.disp.Emit(alert.Event{
+					RuleID:   "DB-05",
+					Severity: "P1",
+					Title:    "PostgreSQL Connection Spike (pg_stat_activity)",
+					Details:  fmt.Sprintf("PostgreSQL connections=%.0f vs rolling avg=%.1f (%.1fx)", total, avg, total/avg),
+					DedupKey: "pg_conn_spike",
+				})
+			}
+		}
+		m.pgConHistory = appendCap(m.pgConHistory, total, 30)
+	}
 }

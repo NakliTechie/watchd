@@ -80,6 +80,8 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 - **`DB-01` (P0/P1):** MySQL slow-log `Rows_examined` spike, slow-query rate burst, or dangerous SQL (`information_schema`, `INTO OUTFILE`, `LOAD_FILE`).
 - **`DB-02` (P0/P1):** `SHOW GLOBAL STATUS` QPS spike or `Bytes_sent` MB/min spike.
 - **`DB-03` (P1):** `SHOW GLOBAL STATUS` `Threads_connected` spike.
+- **`DB-04` (P0/P1):** PostgreSQL slow-query `duration:` ms spike, slow-query rate burst, or dangerous SQL (`COPY ... TO PROGRAM`, `pg_read_file`, `pg_ls_dir`, `pg_sleep`, `lo_import`/`lo_export`).
+- **`DB-05` (P1):** PostgreSQL `pg_stat_activity` active-query spike, lock-contention storm (`>= 10` lock-waiting sessions), or total connection spike.
 
 ### Linux Host, eBPF, Cloud-Exfil & Self-Defense (`internal/hostmon`, `internal/ebpfmon`)
 - **`HOST-01` (P0):** `/proc/net/dev` outbound TX MB/min spike above baseline and floor.
@@ -117,4 +119,5 @@ All built-in detection rules in `watchd`. Every alert emits `Verdict` (`CONFIRME
 - **`HOST-33` (P0):** Privileged Linux file capability assignment via `setcap` (`cap_setuid`, `cap_sys_admin`, `cap_sys_ptrace`, `cap_net_raw`, `cap_dac_override`, `cap_bpf`).
 - **`HOST-34` (P1/P0):** Coding agent launched in unattended bypass mode (`--dangerously-skip-permissions`, `--yolo`, `--yes-always`) or spawning an offensive/transfer tool (`nmap`, `sqlmap`, `ffuf`, `nuclei`, `nc`, `chisel`, `rclone`).
 - **`HOST-35` (P1):** Unauthorized LLM model-weight download or staging (`.gguf`, `.safetensors`, `ollama pull`, `huggingface-cli download`) on a production server.
+- **`HOST-36` (P0):** Kernel `cgroup_skb/egress` outbound packet matched the in-kernel `ioc_ipv4` indicator map.
 - **`WATCHD-TAMPER` (P0):** Unexpected `SIGTERM` shutdown or runtime modification/deletion of `config.json` or `rules.d/*.json` while `/run/watchd/maintenance` is inactive.

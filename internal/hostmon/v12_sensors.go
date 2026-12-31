@@ -268,6 +268,28 @@ func (m *Monitor) EvaluateKernelEvent(kind uint32, pid, comm string, arg0, arg1 
 			DedupKey: "af-packet|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})
+	case 7: // EVENT_IOC_EGRESS (cgroup_skb/egress matched in-kernel ioc_ipv4 map)
+		ip := fmt.Sprintf("%d.%d.%d.%d", byte(arg0), byte(arg0>>8), byte(arg0>>16), byte(arg0>>24))
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-36",
+			Severity: "P0",
+			Title:    fmt.Sprintf("Kernel Egress Packet Matched IOC Indicator Map (%s)", ip),
+			Details:  fmt.Sprintf("pid=%s comm=%s dst_ip=%s proto=%d (cgroup_skb/egress)", pid, baseComm, ip, arg1),
+			DedupKey: "ioc-egress|" + ip,
+			Meta:     map[string]string{"asset": "proc:" + baseComm, "pid": pid, "ip": ip},
+		})
+	case 8: // EVENT_LSM_PTRACE (lsm/ptrace_access_check — TOCTOU/io_uring resistant)
+		if ptraceAllow[baseComm] {
+			return
+		}
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-27",
+			Severity: "P0",
+			Title:    "BPF LSM: Suspicious ptrace_access_check Observed",
+			Details:  fmt.Sprintf("pid=%s comm=%s triggered lsm/ptrace_access_check outside allowlist", pid, baseComm),
+			DedupKey: "lsm-ptrace|" + baseComm + "|" + pid,
+			Meta:     meta,
+		})
 	}
 }
 

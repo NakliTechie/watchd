@@ -29,6 +29,8 @@ const (
 	EventKindBPFLoad    uint32 = 4
 	EventKindPtrace     uint32 = 5
 	EventKindRawSocket  uint32 = 6
+	EventKindIOCEgress  uint32 = 7
+	EventKindLSMPtrace  uint32 = 8
 
 	commLen      = 16
 	pathLen      = 128
@@ -68,7 +70,25 @@ type ConnectEvent struct {
 	Comm    string
 }
 
-// LoadSpec parses the embedded CO-RE eBPF ELF object without touching kernel syscalls.
+// SyncIOCIPv4Map populates the in-kernel cgroup_skb/egress ioc_ipv4 hash map from IPv4 strings.
+func SyncIOCIPv4Map(m *ebpf.Map, ips []string) int {
+	if m == nil {
+		return 0
+	}
+	loaded := 0
+	one := uint8(1)
+	for _, raw := range ips {
+		ip := net.ParseIP(strings.TrimSpace(raw)).To4()
+		if ip == nil {
+			continue
+		}
+		key := binary.LittleEndian.Uint32(ip)
+		if err := m.Put(&key, &one); err == nil {
+			loaded++
+		}
+	}
+	return loaded
+}
 func LoadSpec() (*ebpf.CollectionSpec, error) {
 	return ebpf.LoadCollectionSpecFromReader(bytes.NewReader(embeddedBPFObj))
 }
@@ -126,7 +146,7 @@ func DecodeRecord(raw []byte) (any, error) {
 		}
 		return ev, nil
 
-	case EventKindModuleLoad, EventKindBPFLoad, EventKindPtrace, EventKindRawSocket:
+	case EventKindModuleLoad, EventKindBPFLoad, EventKindPtrace, EventKindRawSocket, EventKindIOCEgress, EventKindLSMPtrace:
 		if len(raw) < simpleEventSize {
 			return nil, fmt.Errorf("short simple_event (%d < %d)", len(raw), simpleEventSize)
 		}

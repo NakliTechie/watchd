@@ -1,11 +1,11 @@
 //go:build ignore
 
 // watchd_sensors.c — minimal CO-RE eBPF sensors for Linux >= 5.8 (x86_64 & arm64).
-// Hooks stable syscall tracepoints and streams compact fixed-size records over a BPF ring buffer.
-// High-volume syscalls (bpf, ptrace, socket) are filtered in-kernel so normal traffic creates zero ringbuf load.
+// Hooks stable syscall tracepoints, optional BPF LSM hooks (for io_uring/TOCTOU defense),
+// and cgroup_skb/egress IOC IPv4 map matching, streaming compact records over a BPF ring buffer.
 //
 // Build:
-//   clang -O2 -g -target bpfel -Wall -Wextra -Wno-unused-variable -c watchd_sensors.c -o watchd_sensors_bpfel.o
+//   /opt/homebrew/opt/llvm/bin/clang -O2 -g -target bpfel -Wall -Wextra -Wno-unused-variable -c watchd_sensors.c -o watchd_sensors_bpfel.o
 
 typedef unsigned char __u8;
 typedef unsigned short __u16;
@@ -17,6 +17,8 @@ typedef signed long long __s64;
 #define __uint(name, val) int (*name)[val]
 #define __type(name, val) typeof(val) *name
 
+#define BPF_MAP_TYPE_HASH 1
+#define BPF_MAP_TYPE_ARRAY 2
 #define BPF_MAP_TYPE_RINGBUF 27
 #define AF_INET 2
 #define AF_PACKET 17
@@ -33,6 +35,8 @@ typedef signed long long __s64;
 #define EVENT_BPF_LOAD 4
 #define EVENT_PTRACE 5
 #define EVENT_RAW_SOCKET 6
+#define EVENT_IOC_EGRESS 7
+#define EVENT_LSM_PTRACE 8
 
 #define COMM_LEN 16
 #define PATH_LEN 128
@@ -40,9 +44,11 @@ typedef signed long long __s64;
 #define ARGV_MAX_SLOTS 5
 
 // BPF helper function prototypes (stable Linux UAPI numbers)
+static void *(*bpf_map_lookup_elem)(void *map, const void *key) = (void *)1;
 static __u64 (*bpf_get_current_pid_tgid)(void) = (void *)14;
 static __u64 (*bpf_get_current_uid_gid)(void) = (void *)15;
 static long (*bpf_get_current_comm)(void *buf, __u32 size) = (void *)16;
+static long (*bpf_skb_load_bytes)(const void *skb, __u32 offset, void *to, __u32 len) = (void *)26;
 static long (*bpf_probe_read_user)(void *dst, __u32 size, const void *unsafe_ptr) = (void *)112;
 static long (*bpf_probe_read_user_str)(void *dst, __u32 size, const void *unsafe_ptr) = (void *)114;
 static void *(*bpf_ringbuf_reserve)(void *ringbuf, __u64 size, __u64 flags) = (void *)131;
@@ -53,6 +59,22 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 1 << 20); // 1 MiB ring buffer
 } events SEC(".maps");
+
+// In-kernel IOC IPv4 indicator map populated by userspace for cgroup_skb/egress matching.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u32);
+	__type(value, __u8);
+} ioc_ipv4 SEC(".maps");
+
+// Ring-buffer drop counter (index 0) so userspace can observe overrun pressure.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u64);
+} ringbuf_drops SEC(".maps");
 
 struct exec_event {
 	__u32 kind; // EVENT_EXEC (1)
@@ -74,13 +96,13 @@ struct connect_event {
 	char comm[COMM_LEN];
 };
 
-// Compact 36-byte event shared by EVENT_MODULE_LOAD, EVENT_BPF_LOAD, EVENT_PTRACE, EVENT_RAW_SOCKET.
+// Compact 36-byte event shared by MODULE_LOAD, BPF_LOAD, PTRACE, RAW_SOCKET, IOC_EGRESS, LSM_PTRACE.
 struct simple_event {
 	__u32 kind;
 	__u32 pid;
 	__u32 uid;
-	__u32 arg0; // cmd / request / family
-	__u32 arg1; // target_pid / socket type / flags
+	__u32 arg0; // cmd / request / family / dst_ip
+	__u32 arg1; // target_pid / socket type / flags / proto
 	char comm[COMM_LEN];
 };
 
@@ -139,9 +161,53 @@ struct sockaddr_in_min {
 	__u32 sin_addr;
 };
 
+struct ipv4_hdr_min {
+	__u8 ver_ihl;
+	__u8 tos;
+	__u16 tot_len;
+	__u16 id;
+	__u16 frag_off;
+	__u8 ttl;
+	__u8 protocol;
+	__u16 check;
+	__u32 saddr;
+	__u32 daddr;
+};
+
+struct __sk_buff {
+	__u32 len;
+	__u32 pkt_type;
+	__u32 mark;
+	__u32 queue_mapping;
+	__u32 protocol;
+	__u32 vlan_present;
+	__u32 vlan_tci;
+	__u32 vlan_proto;
+	__u32 priority;
+	__u32 ingress_ifindex;
+	__u32 ifindex;
+	__u32 tc_index;
+	__u32 cb[5];
+	__u32 hash;
+	__u32 tc_classid;
+	__u32 data;
+	__u32 data_end;
+	__u32 napi_id;
+	__u32 family;
+};
+
+static __inline void count_drop(void) {
+	__u32 k = 0;
+	__u64 *cnt = bpf_map_lookup_elem(&ringbuf_drops, &k);
+	if (cnt) {
+		__sync_fetch_and_add(cnt, 1);
+	}
+}
+
 static __inline void emit_simple(__u32 kind, __u32 arg0, __u32 arg1) {
 	struct simple_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
 	if (!ev) {
+		count_drop();
 		return;
 	}
 	ev->kind = kind;
@@ -157,6 +223,7 @@ SEC("tracepoint/syscalls/sys_enter_execve")
 int handle_execve(struct sys_enter_execve_ctx *ctx) {
 	struct exec_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
 	if (!ev) {
+		count_drop();
 		return 0;
 	}
 	ev->kind = EVENT_EXEC;
@@ -201,6 +268,7 @@ int handle_connect(struct sys_enter_connect_ctx *ctx) {
 
 	struct connect_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
 	if (!ev) {
+		count_drop();
 		return 0;
 	}
 	ev->kind = EVENT_CONNECT;
@@ -246,6 +314,45 @@ int handle_socket(struct sys_enter_socket_ctx *ctx) {
 		return 0;
 	}
 	emit_simple(EVENT_RAW_SOCKET, (__u32)ctx->family, (__u32)ctx->type);
+	return 0;
+}
+
+// cgroup_skb/egress: in-kernel IOC IPv4 map lookup (always returns 1 = allow, passive sensor).
+SEC("cgroup_skb/egress")
+int handle_cgroup_egress(struct __sk_buff *skb) {
+	if (skb->family != AF_INET) {
+		return 1;
+	}
+	struct ipv4_hdr_min iph = {};
+	if (bpf_skb_load_bytes(skb, 0, &iph, sizeof(iph)) != 0) {
+		return 1;
+	}
+	if ((iph.ver_ihl >> 4) != 4) {
+		return 1;
+	}
+	__u32 dst = iph.daddr;
+	__u8 *hit = bpf_map_lookup_elem(&ioc_ipv4, &dst);
+	if (hit) {
+		emit_simple(EVENT_IOC_EGRESS, dst, (__u32)iph.protocol);
+	}
+	return 1;
+}
+
+// BPF LSM hooks (Linux >= 5.7 with lsm=...,bpf) for io_uring / TOCTOU-resistant observation.
+// Always return 0 (allow) — watchd is passive observation by default.
+SEC("lsm/ptrace_access_check")
+int handle_lsm_ptrace(void *ctx) {
+	emit_simple(EVENT_LSM_PTRACE, 0, 0);
+	return 0;
+}
+
+SEC("lsm/file_open")
+int handle_lsm_file_open(void *ctx) {
+	return 0;
+}
+
+SEC("lsm/socket_connect")
+int handle_lsm_socket_connect(void *ctx) {
 	return 0;
 }
 
