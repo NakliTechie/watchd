@@ -3,6 +3,17 @@
 All notable capabilities, detection rules, and engineering upgrades are logged here.
 For the rule-by-rule specification, see [docs/WATCHER_PATTERNS.md](docs/WATCHER_PATTERNS.md).
 
+## [1.4.0] — 2026-12-31
+### Added
+- **BPF LSM & `cgroup_skb/egress` indicator-map matching (`internal/ebpfmon`):** Expanded embedded CO-RE eBPF ELF (`31 KB`) with `cgroup_skb/egress` in-kernel `ioc_ipv4` hash-map lookup (`HOST-36`), `BPF LSM` hooks (`lsm/ptrace_access_check`, `lsm/file_open`, `lsm/socket_connect`) for `io_uring`/TOCTOU-resistant observation, and a `ringbuf_drops` counter map.
+- **PostgreSQL monitoring (`internal/dbmon`):** Added `DB-04` (PostgreSQL slow-query `duration:` ms spikes, rate bursts, and `COPY ... TO PROGRAM` / `pg_read_file` / `pg_sleep` detection) and `DB-05` (`pg_stat_activity` active-query spikes, lock storms, and connection spikes).
+- **Host, web, and correlation rules (`HOST-34..36`, `NGINX-AI-READER-PROBE`, `NGINX-REGISTRY-WRITE`, `NGINX-AOF-PROBE`, `CORR-MULTI-TACTIC`, `SPRAY-RHYTHM-01`):** Coding-agent bypass/offensive spawn detection (`HOST-34`), shadow LLM model-weight staging (`HOST-35`), AI-assistant config FIM (`HOST-28`), offensive-framework isolation probe and web URI checks, cross-rule multi-tactic escalation (`>= 3` tactics in 15m), and low-jitter fixed-rhythm spray detection.
+- **Agent contract & tool manifest (`DRIVER.md`, `watchd manifest`):** Added `DRIVER.md` (§0) and machine-readable `watchd manifest` JSON declaring every CLI command and marking privileged/external-alerting commands explicitly person-only.
+- **Mandatory 4-tier release stress gate (`scripts/release_stress.sh`, `make release-stress`):** Gates every `v*` release on a `10,000` lines/s live daemon soak (`120` Sigma rules, log rotations, `SIGHUP`, bounded `SIGTERM`), a `500,000`-line burst (`50,000` IPs), full `-race` chaos tests, and native Go fuzzing.
+
+### Fixed
+- **Bounded live line memory (`internal/tailer/tailer.go`):** Replaced `ReadString('\n')` with bounded `ReadSlice('\n')` so multi-megabyte newline-free log lines never allocate beyond the `1 MiB` line cap.
+
 ## [1.3.0] — 2026-12-30
 ### Added
 - **Kernel and persistence sensors (`HOST-31`..`HOST-33`, expanded `HOST-28`):** Runtime `/proc/sys/kernel/core_pattern` and `unprivileged_bpf_disabled` tampering (`HOST-31`), dot-hidden binary execution under `/tmp`/`/var/tmp`/`/dev/shm`/`/home`/`/root` (`HOST-32`), privileged Linux capability assignment via `setcap` (`HOST-33`), and expanded FIM for shell startup scripts (`/etc/profile`, `/etc/bash.bashrc`, `~/.bashrc`, `~/.profile`) and package repository configs (`/etc/apt/sources.list*`, `/etc/yum.repos.d/*`).

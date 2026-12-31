@@ -5,7 +5,7 @@
 <p align="center">It compiles for Linux and macOS with zero runtime dependencies, stores all state on local disk, and sends no telemetry.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v1.3.0-222222?style=flat-square" alt="v1.3.0 release">
+  <img src="https://img.shields.io/badge/release-v1.4.0-222222?style=flat-square" alt="v1.4.0 release">
   <img src="https://img.shields.io/badge/binary-7.9%20MB%20static-222222?style=flat-square" alt="7.9 MB static binary">
   <img src="https://img.shields.io/badge/license-AGPL--3.0-222222?style=flat-square" alt="AGPL-3.0 license">
   <img src="https://img.shields.io/badge/account-none-222222?style=flat-square" alt="no account required">
@@ -39,7 +39,7 @@ Validate your config and rule bundles before deploying with `watchd validate -co
 
 Your Linux servers handle web requests, SSH logins, cron jobs, cloud CLI transfers, and database queries, and automated intrusions often execute and exit in milliseconds before an external alert fires. Full SIEM and EDR stacks require multi-gigabyte managers and vendor accounts, while ad-hoc scripts miss sliding-window bursts, BYO-key cloud exfiltration, and kernel-level changes.
 
-`watchd` runs as a silent systemd daemon under `MemoryMax=128M` and `CPUQuota=15%`, combining L7 log sensors, file-integrity monitoring, MySQL spike detection, live threat-intelligence ingestion, and embedded CO-RE eBPF across `6` kernel tracepoints (`execve`, `connect`, `finit_module`, `bpf`, `ptrace`, and `socket` `AF_PACKET`). On macOS or Linux kernels below `5.8`, it falls back automatically to `/proc` polling. Every alert carries a verdict (`CONFIRMED_HOSTILE`, `SUSPICIOUS_VERIFY`, or `INFO`), a confidence score, and a one-line next step.
+`watchd` runs as a silent systemd daemon under `MemoryMax=128M` and `CPUQuota=15%`, combining L7 log sensors, file-integrity monitoring, MySQL and PostgreSQL spike detection, live threat-intelligence ingestion, and embedded CO-RE eBPF (`6` syscall tracepoints, `cgroup_skb/egress` IOC map, and `BPF LSM` hooks). On macOS or Linux kernels below `5.8`, it falls back automatically to `/proc` polling. Every alert carries a verdict (`CONFIRMED_HOSTILE`, `SUSPICIOUS_VERIFY`, or `INFO`), a confidence score, and a one-line next step.
 
 ## Results
 
@@ -87,7 +87,7 @@ go test -race -count=1 ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/watchd-linux-arm64 ./cmd/watchd
 ```
 
-The test suite verifies all `9` packages under `-race`: embedded CO-RE BPF ELF parsing (`6` tracepoints) and ring-buffer dispatch (`ebpfmon`), `HOST-01`..`HOST-33` host/eBPF/cloud-exfil/kernel-hardening sensors, self-defense heartbeat and tamper checks, Nginx/SQL/SMTP/SSH/syslog rules, Sigma YAML import, combined RE2 pre-filtering, decoy generation, and sliding-window memory bounds.
+The test suite verifies all `10` packages under `-race` plus a mandatory 4-tier release stress gate (`make release-stress`: `10k/s` live soak, `500k` burst, `-race` chaos, and fuzz): embedded CO-RE eBPF (`10` programs, `3` maps), `HOST-01`..`HOST-36`, MySQL + PostgreSQL `DB-01`..`DB-05`, Nginx/SQL/SMTP/SSH/syslog rules, multi-tactic & fixed-rhythm correlators, Sigma YAML import, and `watchd manifest` parity.
 
 ## License
 
