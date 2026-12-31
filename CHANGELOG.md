@@ -3,6 +3,12 @@
 All notable capabilities, detection rules, and engineering upgrades are logged here.
 For the rule-by-rule specification, see [docs/WATCHER_PATTERNS.md](docs/WATCHER_PATTERNS.md).
 
+## [1.4.1] — 2026-12-31
+### Fixed
+- **Linux `6.8` `cgroup_skb/egress` verifier compatibility (`internal/ebpfmon`):** Removed disallowed `bpf_get_current_pid_tgid` helper calls from softirq `cgroup_skb/egress` context so the full CO-RE eBPF object passes verification cleanly on stock Ubuntu `24.04` kernels.
+- **Graceful BPF LSM detection (`internal/ebpfmon/loader_linux.go`):** Check `/sys/kernel/security/lsm` for `bpf` before loading the collection so default Linux kernels without `lsm=...,bpf` still load all `6` syscall tracepoints and `cgroup_skb/egress`.
+- **Standard systemd symlink filtering (`HOST-28`):** Ignore standard `/etc/systemd/system/*.service` symlinks pointing to `/usr/lib/systemd/system/`, `/lib/systemd/system/`, or `/dev/null` to eliminate false positives on stock Ubuntu/Debian hosts.
+
 ## [1.4.0] — 2026-12-31
 ### Added
 - **BPF LSM & `cgroup_skb/egress` indicator-map matching (`internal/ebpfmon`):** Expanded embedded CO-RE eBPF ELF (`31 KB`) with `cgroup_skb/egress` in-kernel `ioc_ipv4` hash-map lookup (`HOST-36`), `BPF LSM` hooks (`lsm/ptrace_access_check`, `lsm/file_open`, `lsm/socket_connect`) for `io_uring`/TOCTOU-resistant observation, and a `ringbuf_drops` counter map.

@@ -5,7 +5,7 @@
 <p align="center">It compiles for Linux and macOS with zero runtime dependencies, stores all state on local disk, and sends no telemetry.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v1.4.0-222222?style=flat-square" alt="v1.4.0 release">
+  <img src="https://img.shields.io/badge/release-v1.4.1-222222?style=flat-square" alt="v1.4.1 release">
   <img src="https://img.shields.io/badge/binary-7.9%20MB%20static-222222?style=flat-square" alt="7.9 MB static binary">
   <img src="https://img.shields.io/badge/license-AGPL--3.0-222222?style=flat-square" alt="AGPL-3.0 license">
   <img src="https://img.shields.io/badge/account-none-222222?style=flat-square" alt="no account required">

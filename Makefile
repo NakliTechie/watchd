@@ -1,5 +1,5 @@
 APP := watchd
-VERSION := 1.4.0
+VERSION := 1.4.1
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: all test vet release-stress build-linux-amd64 build-linux-arm64 build-darwin clean
