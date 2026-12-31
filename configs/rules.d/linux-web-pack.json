@@ -1,0 +1,1562 @@
+{
+  "version": "sigma-20261231",
+  "regex_rules": [
+    {
+      "id": "SIGMA-C52A914F-3D8B-4B2A-BB75-B3991E75",
+      "severity": "P0",
+      "title": "Binary Padding - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:truncate|EXECVE)"
+    },
+    {
+      "id": "SIGMA-70B4156E-50FC-4523-AA50-C9DDDF19",
+      "severity": "P1",
+      "title": "Bpfdoor TCP Ports Redirect",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|iptables|--to-ports 42|--to-ports 43)"
+    },
+    {
+      "id": "SIGMA-FE10751F-1995-40A5-AAA2-C97CCB41",
+      "severity": "P2",
+      "title": "Linux Capabilities Discovery",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|getcap)"
+    },
+    {
+      "id": "SIGMA-B3CEC4E7-6901-4B0D-A02D-8AB2D8EB",
+      "severity": "P1",
+      "title": "File Time Attribute Change - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE)"
+    },
+    {
+      "id": "SIGMA-A5B977D6-8A81-4475-91B9-49DBFCD9",
+      "severity": "P1",
+      "title": "Remove Immutable File Attribute - Auditd",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|chattr)"
+    },
+    {
+      "id": "SIGMA-214E7E6C-F21B-47FF-BB6F-551B2D14",
+      "severity": "P2",
+      "title": "Clipboard Collection with Xclip Tool - Auditd",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|-selection|clipboard)"
+    },
+    {
+      "id": "SIGMA-F200DC3F-B219-425D-A17E-C3846736",
+      "severity": "P2",
+      "title": "Clipboard Collection of Image Data with Xclip Tool",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|-selection|clipboard|image/)"
+    },
+    {
+      "id": "SIGMA-071D5E5A-9CEF-47EC-BC4E-A42E34D8",
+      "severity": "P0",
+      "title": "Possible Coin Miner CPU Priority Param",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:--cpu-priority|--cpu-priority|--cpu-priority|--cpu-priority|--cpu-priority|--cpu-priority|--cpu-priority)"
+    },
+    {
+      "id": "SIGMA-A3B5E3E9-1B49-4119-8B8E-0344A01F",
+      "severity": "P2",
+      "title": "Data Compressed",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:execve|execve|execve)"
+    },
+    {
+      "id": "SIGMA-CB39D16B-B3B6-4A7A-8222-1CF24B68",
+      "severity": "P1",
+      "title": "Data Exfiltration with Wget",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|--post-file=)"
+    },
+    {
+      "id": "SIGMA-37222991-11E9-4B6D-8BDF-60FBE48F",
+      "severity": "P2",
+      "title": "Overwriting the File with Dev Zero or Null",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|if=/dev/null|if=/dev/zero)"
+    },
+    {
+      "id": "SIGMA-74C01ACE-0152-4094-8AE2-6FD776DD",
+      "severity": "P2",
+      "title": "File or Folder Permissions Change",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE)"
+    },
+    {
+      "id": "SIGMA-DF3FCAEA-2715-4214-99C5-0056EA59",
+      "severity": "P0",
+      "title": "Credentials In Files - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:password|EXECVE)"
+    },
+    {
+      "id": "SIGMA-D08722CD-3D09-449A-80B4-83EA2D9D",
+      "severity": "P2",
+      "title": "Hidden Files and Directories",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:(?:(^|\\/)\\.[^.\\/])|(?:(^|\\/)\\.[^.\\/])|EXECVE)"
+    },
+    {
+      "id": "SIGMA-45810B50-7EDC-42CA-813B-BDAC02FB",
+      "severity": "P2",
+      "title": "Steganography Hide Zip Information in Picture File",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE)"
+    },
+    {
+      "id": "SIGMA-9D4548FA-BBA0-4E88-BD66-5D5BF516",
+      "severity": "P1",
+      "title": "Masquerading as Linux Crond Process",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:execve|/bin/sh|/crond)"
+    },
+    {
+      "id": "SIGMA-323FF3F5-0013-4847-BBD4-250B5EDB",
+      "severity": "P1",
+      "title": "Modify System Firewall",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|iptables|EXECVE|firewall-cmd|remove|EXECVE|delete|EXECVE|delete)"
+    },
+    {
+      "id": "SIGMA-F4D3748A-65D1-4806-BD23-E2572808",
+      "severity": "P2",
+      "title": "Network Sniffing - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:execve|tcpdump|execve|tshark)"
+    },
+    {
+      "id": "SIGMA-DBE4B9C5-C254-4258-9688-D6AF0B79",
+      "severity": "P2",
+      "title": "Screen Capture with Import Tool",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|import|-window)"
+    },
+    {
+      "id": "SIGMA-E2F17C5D-B02A-442B-9052-6EB89C9F",
+      "severity": "P2",
+      "title": "Screen Capture with Xwd",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE)"
+    },
+    {
+      "id": "SIGMA-CE446A9E-30B9-4483-8E38-D2C9AD0A",
+      "severity": "P2",
+      "title": "Steganography Hide Files with Steghide",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|steghide)"
+    },
+    {
+      "id": "SIGMA-A5A827D9-1BBE-4952-9293-C59D897E",
+      "severity": "P2",
+      "title": "Steganography Extract Files with Steghide",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|steghide|extract)"
+    },
+    {
+      "id": "SIGMA-1543AE20-CBDF-4EC1-8D12-7664D667",
+      "severity": "P1",
+      "title": "Suspicious Commands Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|EXECVE|EXECVE|/bin/ksh|EXECVE|/bin/sh)"
+    },
+    {
+      "id": "SIGMA-EAE8CE9F-BDE9-47A6-8E79-F20D1841",
+      "severity": "P1",
+      "title": "Suspicious History File Operations - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|\\.bash_history|\\.zsh_history|\\.zhistory|\\.history|\\.sh_history|fish_history)"
+    },
+    {
+      "id": "SIGMA-2625CC59-0634-40D0-821E-CB67382A",
+      "severity": "P2",
+      "title": "Service Reload or Start - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|systemctl|service|reload)"
+    },
+    {
+      "id": "SIGMA-4CB57C2F-1F29-41F8-893D-8BED8E1C",
+      "severity": "P2",
+      "title": "System Shutdown/Reboot - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|telinit|shutdown|reboot|poweroff)"
+    },
+    {
+      "id": "SIGMA-EDD595D7-7895-4FA7-ACB3-85A18A87",
+      "severity": "P2",
+      "title": "Steganography Unzip Hidden Information From Picture File",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE)"
+    },
+    {
+      "id": "SIGMA-9A0D8CA0-2385-4020-B6C6-CB6153CA",
+      "severity": "P2",
+      "title": "System Owner or User Discovery - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|hostname|whoami)"
+    },
+    {
+      "id": "SIGMA-A7AF2487-9C2F-42E4-9BB9-FF961F05",
+      "severity": "P2",
+      "title": "Audio Capture",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|arecord|SYSCALL|/ecasound|memfd_create)"
+    },
+    {
+      "id": "SIGMA-E497A24E-9345-4A62-9803-B06D7D7C",
+      "severity": "P0",
+      "title": "ASLR Disabled Via Sysctl or Direct Syscall - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:SYSCALL|personality|EXECVE|sysctl|kernel\\.randomize_va_space=0)"
+    },
+    {
+      "id": "SIGMA-49AAE26C-450E-448B-911D-B3C13D17",
+      "severity": "P0",
+      "title": "Linux Keylogging with Pam.d",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/etc/pam\\.d/system-auth|/etc/pam\\.d/password-auth|USER_TTY)"
+    },
+    {
+      "id": "SIGMA-CA94A6DB-8106-4737-9ED2-3E3BB826",
+      "severity": "P2",
+      "title": "Password Policy Discovery - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:EXECVE|--list|/etc/login\\.defs|/etc/pam\\.d/auth|/etc/pam\\.d/common-account|/etc/pam\\.d/common-auth|/etc/pam\\.d/common-password|/etc/pam\\.d/system-auth|/etc/security/pwquality\\.conf|EXECVE|passwd|--status)"
+    },
+    {
+      "id": "SIGMA-F7158A64-6204-4D6D-868A-6E6378B4",
+      "severity": "P2",
+      "title": "Network Or Data Transfer Tool Execution Via Auditd Watch",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:susp_activity)"
+    },
+    {
+      "id": "SIGMA-F34047D9-20D3-4E8B-8672-0A35CC50",
+      "severity": "P2",
+      "title": "System Information Discovery - Auditd",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/etc/lsb-release|/etc/redhat-release|/etc/issue|EXECVE|uptime|hostname|EXECVE|virtio|EXECVE)"
+    },
+    {
+      "id": "SIGMA-977EF627-4539-4875-ADF4-ED8F780C",
+      "severity": "P0",
+      "title": "Auditing Configuration Changes on Linux Host",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/etc/audit/\\*|/etc/libaudit\\.conf|/etc/audisp/\\*)"
+    },
+    {
+      "id": "SIGMA-808146B2-9332-4D78-9416-D7E47012",
+      "severity": "P0",
+      "title": "BPFDoor Abnormal Process ID or Lock File Accessed",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/var/run/aepmonend\\.pid|/var/run/auditd\\.lock|/var/run/cma\\.lock|/var/run/console-kit\\.pid|/var/run/consolekit\\.pid|/var/run/daemon\\.pid|/var/run/hald-addon\\.pid|/var/run/hald-smartd\\.pid|/var/run/haldrund\\.pid|/var/run/hp-health\\.pid|/var/run/hpasmlit\\.lock|/var/run/hpasmlited\\.pid|/var/run/kdevrund\\.pid|/var/run/lldpad\\.lock|/var/run/mcelog\\.pid|/var/run/system\\.pid|/var/run/uvp-srv\\.pid|/var/run/vmtoolagt\\.pid|/var/run/xinetd\\.lock)"
+    },
+    {
+      "id": "SIGMA-4B3CB710-5E83-4715-8C45-8B2B5B3E",
+      "severity": "P0",
+      "title": "Modification of ld.so.preload",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/etc/ld\\.so\\.preload)"
+    },
+    {
+      "id": "SIGMA-C830F15D-6F6E-430F-8074-6F73D680",
+      "severity": "P0",
+      "title": "Logging Configuration Changes on Linux Host",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/etc/syslog\\.conf|/etc/rsyslog\\.conf|/etc/syslog-ng/syslog-ng\\.conf)"
+    },
+    {
+      "id": "SIGMA-EA61BB82-A5E0-42E6-8537-91D29500",
+      "severity": "P1",
+      "title": "Potential Abuse of Linux Magic System Request Key",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/sysrq|/sysctl\\.conf|/sysrq-trigger)"
+    },
+    {
+      "id": "SIGMA-1F358E2E-CB63-43C3-B575-DFB072A6",
+      "severity": "P2",
+      "title": "System and Hardware Information Discovery",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/sys/class/dmi/id/bios_version|/sys/class/dmi/id/product_name|/sys/class/dmi/id/chassis_vendor|/proc/scsi/scsi|/proc/ide/hd0/model|/proc/version|/etc/\\*version|/etc/\\*release|/etc/issue)"
+    },
+    {
+      "id": "SIGMA-1BAC86BA-41AA-4F62-9D6B-405EAC99",
+      "severity": "P1",
+      "title": "Systemd Service Creation",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/usr/lib/systemd/system/|/etc/systemd/system/|/\\.config/systemd/user/|CREATE)"
+    },
+    {
+      "id": "SIGMA-A94CDD87-6C54-4678-A6CC-2814FFE5",
+      "severity": "P1",
+      "title": "Unix Shell Configuration Modification",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/etc/shells|/etc/profile|/etc/profile\\.d/\\*|/etc/bash\\.bashrc|/etc/bashrc|/etc/zsh/zprofile|/etc/zsh/zshrc|/etc/zsh/zlogin|/etc/zsh/zlogout|/etc/csh\\.cshrc|/etc/csh\\.login|/root/\\.bashrc|/root/\\.bash_profile|/root/\\.profile|/root/\\.zshrc|/root/\\.zprofile|/home/\\*/\\.bashrc|/home/\\*/\\.zshrc|/home/\\*/\\.bash_profile|/home/\\*/\\.zprofile|/home/\\*/\\.profile|/home/\\*/\\.bash_login|/home/\\*/\\.bash_logout|/home/\\*/\\.zlogin|/home/\\*/\\.zlogout)"
+    },
+    {
+      "id": "SIGMA-53059BC0-1472-438B-956A-7508A94A",
+      "severity": "P0",
+      "title": "Disable System Firewall",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:SERVICE_STOP|firewalld|iptables)"
+    },
+    {
+      "id": "SIGMA-ECA5E022-D368-4043-98E5-9736FB01",
+      "severity": "P1",
+      "title": "Clear or Disable Kernel Ring Buffer Logs via Syslog Syscall",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:SYSCALL|syslog)"
+    },
+    {
+      "id": "SIGMA-759D0D51-BC99-4B5E-9ADD-8F5B2C8E",
+      "severity": "P1",
+      "title": "Creation Of An User Account",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:ADD_USER|SYSCALL|/useradd)"
+    },
+    {
+      "id": "SIGMA-106D7CBD-80FF-4985-B682-A7043E5A",
+      "severity": "P0",
+      "title": "Loading of Kernel Module via Insmod",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:SYSCALL|insmod|/usr/bin/kmod)"
+    },
+    {
+      "id": "SIGMA-3761E026-F259-44E6-8826-719ED807",
+      "severity": "P2",
+      "title": "Linux Network Service Scanning - Auditd",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:SYSCALL|/telnet|/netcat|/nc\\.openbsd|network_connect_4)"
+    },
+    {
+      "id": "SIGMA-2DAD0CBA-C62A-4A4F-949F-5F6ECD61",
+      "severity": "P2",
+      "title": "Split A File Into Pieces - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:SYSCALL)"
+    },
+    {
+      "id": "SIGMA-A39D7FA7-3FBD-4DC2-97E1-D87F546B",
+      "severity": "P1",
+      "title": "Program Executions in Suspicious Folders",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:SYSCALL|/var/www/|/home/\\*/public_html/|/usr/local/apache2/|/usr/local/httpd/|/var/apache/|/srv/www/|/home/httpd/html/|/srv/http/|/usr/share/nginx/html/|/var/lib/pgsql/data/|/usr/local/mysql/data/|/var/lib/mysql/|/var/vsftpd/|/etc/bind/|/var/named/)"
+    },
+    {
+      "id": "SIGMA-710BDBCE-495D-491D-9A8F-7D0D88D2",
+      "severity": "P2",
+      "title": "Special File Creation via Mknod Syscall",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:SYSCALL)"
+    },
+    {
+      "id": "SIGMA-C0D3734D-330F-4A03-AAE2-65DACC6A",
+      "severity": "P0",
+      "title": "Webshell Remote Command Execution",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:SYSCALL|execve|execveat)"
+    },
+    {
+      "id": "SIGMA-36AA86CA-FD9D-4456-814E-D3B1B8E1",
+      "severity": "P0",
+      "title": "Relevant ClamAV Message",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:Trojan\\*FOUND|VirTool\\*FOUND|Webshell\\*FOUND|Rootkit\\*FOUND|Htran\\*FOUND)"
+    },
+    {
+      "id": "SIGMA-AF202FD3-7BFF-4212-A25A-FB34606C",
+      "severity": "P1",
+      "title": "Modifying Crontab",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:REPLACE)"
+    },
+    {
+      "id": "SIGMA-1EDD77DB-0669-4FEF-9598-165BDA82",
+      "severity": "P0",
+      "title": "Guacamole Two Users Sharing Session Anomaly",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:\\(2 users now present\\))"
+    },
+    {
+      "id": "SIGMA-41E5C73D-9983-4B69-BD03-E13B67E9",
+      "severity": "P0",
+      "title": "Equation Group Indicators",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:chown root\\*chmod 4777 |cp /bin/sh \\.;chown|chmod 4777 /tmp/\\.scsi/dev/bin/gsh|chown root:root /tmp/\\.scsi/dev/bin/|chown root:root x;|/bin/telnet locip locport \u003c /dev/console \\| /bin/sh|/tmp/ratload|ewok -t |xspy -display |cat \u003e /dev/tcp/127\\.0\\.0\\.1/80 \u003c\u003cEND|rm -f /current/tmp/ftshell\\.latest|ghost_\\* -v | --wipe \u003e /dev/null|ping -c 2 \\*; grep \\* /proc/net/arp \u003e/tmp/gx|iptables \\* OUTPUT -p tcp -d 127\\.0\\.0\\.1 --tcp-flags RST RST -j DROP;|\u003e /var/log/audit/audit\\.log; rm -f \\.|cp /var/log/audit/audit\\.log \\.tmp|sh \u003e/dev/tcp/\\* \u003c\u00261 2\u003e\u00261|ncat -vv -l -p \\* \u003c|nc -vv -l -p \\* \u003c|\u003c /dev/console \\| uudecode \u0026\u0026 uncompress|sendmail -osendmail;chmod \\+x sendmail|/usr/bin/wget -O /tmp/a http\\* \u0026\u0026 chmod 755 /tmp/cron|chmod 666 /var/run/utmp~|chmod 700 nscd crond|cp /etc/shadow /tmp/\\.|\u003c/dev/console \\|uudecode \u003e /dev/null 2\u003e\u00261 \u0026\u0026 uncompress|chmod 700 jp\u0026\u0026netstat -an\\|grep|uudecode \u003e /dev/null 2\u003e\u00261 \u0026\u0026 uncompress -f \\* \u0026\u0026 chmod 755|chmod 700 crond|wget http\\*; chmod \\+x /tmp/sendmail|chmod 700 fp sendmail pt|chmod 755 /usr/vmsys/bin/pipe|chmod -R 755 /usr/vmsys|chmod 755 \\$opbin/\\*tunnel|chmod 700 sendmail|chmod 0700 sendmail|/usr/bin/wget http\\*sendmail;chmod \\+x sendmail;|\u0026\u0026 telnet \\* 2\u003e\u00261 \u003c/dev/console)"
+    },
+    {
+      "id": "SIGMA-18B042F0-2ECD-4B6E-9F8D-AA7A7E7D",
+      "severity": "P0",
+      "title": "Buffer Overflow Attempts",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:attempt to execute code on stack by|0bin0sh1|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|stack smashing detected)"
+    },
+    {
+      "id": "SIGMA-E09EB557-96D2-4DE9-BA2D-30F712A5",
+      "severity": "P0",
+      "title": "Commands to Clear or Remove the Syslog - Builtin",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/syslog\\.|rm /var/log/syslog|rm -r /var/log/syslog|rm -f /var/log/syslog|rm -rf /var/log/syslog|mv /var/log/syslog| \u003e/var/log/syslog| \u003e /var/log/syslog)"
+    },
+    {
+      "id": "SIGMA-7A14080D-A048-4DE8-AE58-604CE58A",
+      "severity": "P2",
+      "title": "Remote File Copy",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:rsync )"
+    },
+    {
+      "id": "SIGMA-7E3C4651-C347-40C4-B1D4-D48590FD",
+      "severity": "P0",
+      "title": "Code Injection by ld.so Preload",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/etc/ld\\.so\\.preload)"
+    },
+    {
+      "id": "SIGMA-0FADD880-6AF3-4610-B1E5-008DC3A1",
+      "severity": "P0",
+      "title": "Potential Suspicious BPF Activity - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:bpf_probe_write_user)"
+    },
+    {
+      "id": "SIGMA-0AC15EC3-D24F-4246-AA2A-3077BB1C",
+      "severity": "P0",
+      "title": "Privileged User Has Been Created",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:new user|GID=0,|UID=0,|GID=10,|GID=27,)"
+    },
+    {
+      "id": "SIGMA-FDC88D25-96FB-4B7C-9633-C0E417FD",
+      "severity": "P0",
+      "title": "Linux Command History Tampering",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:cat /dev/null \u003e\\*sh_history|cat /dev/zero \u003e\\*sh_history|chattr \\+i\\*sh_history|echo \"\" \u003e\\*sh_history|empty_bash_history|export HISTFILESIZE=0|history -c|history -w|ln -sf /dev/null \\*sh_history|ln -sf /dev/zero \\*sh_history|rm \\*sh_history|shopt -ou history|shopt -uo history|shred \\*sh_history|truncate -s0 \\*sh_history)"
+    },
+    {
+      "id": "SIGMA-2AA1440C-9AE9-4D92-84A7-A9E5F5E3",
+      "severity": "P0",
+      "title": "Suspicious Activity in Shell Commands",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:wget \\* - http\\* \\| perl|wget \\* - http\\* \\| sh|wget \\* - http\\* \\| bash|python -m SimpleHTTPServer|-m http\\.server|import pty; pty\\.spawn\\*|socat exec:\\*|socat -O /tmp/\\*|socat tcp-connect\\*|\\*echo binary \u003e\u003e\\*|\\*wget \\*; chmod \\+x\\*|\\*wget \\*; chmod 777 \\*|\\*cd /tmp \\|\\| cd /var/run \\|\\| cd /mnt\\*|\\*stop;service iptables stop;\\*|\\*stop;SuSEfirewall2 stop;\\*|chmod 777 2020\\*|\\*\u003e\u003e/etc/rc\\.local|\\*base64 -d /tmp/\\*|\\* \\| base64 -d \\*|\\*/chmod u\\+s \\*|\\*chmod \\+s /tmp/\\*|\\*chmod u\\+s /tmp/\\*|\\* /tmp/haxhax\\*|\\* /tmp/ns_sploit\\*|nc -l -p \\*|cp /bin/ksh \\*|cp /bin/sh \\*|\\* /tmp/\\*\\.b64 \\*|\\*/tmp/ysocereal\\.jar\\*|\\*/tmp/x \\*|\\*; chmod \\+x /tmp/\\*|\\*;chmod \\+x /tmp/\\*)"
+    },
+    {
+      "id": "SIGMA-F64B6E9A-5D9D-48A5-8289-E1DD2B38",
+      "severity": "P1",
+      "title": "Suspicious Log Entries",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:entered promiscuous mode|Deactivating service|Oversized packet received from|imuxsock begins to drop messages)"
+    },
+    {
+      "id": "SIGMA-738D9BCF-6999-4FDB-B4AC-3033037D",
+      "severity": "P0",
+      "title": "Suspicious Reverse Shell Command Line",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:BEGIN \\{s = \"/inet/tcp/0/|bash -i \u003e\u0026 /dev/tcp/|bash -i \u003e\u0026 /dev/udp/|sh -i \u003e\\$ /dev/udp/|sh -i \u003e\\$ /dev/tcp/|\u0026\u0026 while read line 0\u003c\u00265; do|/bin/bash -c exec 5\u003c\u003e/dev/tcp/|/bin/bash -c exec 5\u003c\u003e/dev/udp/|nc -e /bin/sh |/bin/sh \\| nc|rm -f backpipe; mknod /tmp/backpipe p \u0026\u0026 nc |;socket\\(S,PF_INET,SOCK_STREAM,getprotobyname\\(\"tcp\"\\)\\);if\\(connect\\(S,sockaddr_in\\(\\$p,inet_aton\\(\\$i\\)\\)\\)\\)|;STDIN-\u003efdopen\\(\\$c,r\\);\\$~-\u003efdopen\\(\\$c,w\\);system\\$_ while\u003c\u003e;|/bin/sh -i \u003c\u00263 \u003e\u00263 2\u003e\u00263|uname -a; w; id; /bin/bash -i|\\$sendbyte = \\(\\[text\\.encoding\\]::ASCII\\)\\.GetBytes\\(\\$sendback2\\); \\$stream\\.Write\\(\\$sendbyte,0,\\$sendbyte\\.Length\\); \\$stream\\.Flush\\(\\)\\};|;os\\.dup2\\(s\\.fileno\\(\\),0\\);os\\.dup2\\(s\\.fileno\\(\\),1\\);os\\.dup2\\(s\\.fileno\\(\\),2\\);os\\.putenv\\(|\\.to_i;exec sprintf\\(\"/bin/sh -i \u003c\u0026%d \u003e\u0026%d 2\u003e\u0026%d\",f,f,f\\)|;while\\(cmd=c\\.gets\\);IO\\.popen\\(cmd,\"r\"\\)\\{\\|io\\|c\\.print|socat exec:|rm -f /tmp/p; mknod /tmp/p p \u0026\u0026| \\| /bin/bash \\| telnet |,echo=0,raw tcp-listen:|nc -lvvp |xterm -display 1)"
+    },
+    {
+      "id": "SIGMA-C67E0C98-4D39-46EE-8F6B-437EBF6B",
+      "severity": "P0",
+      "title": "Shellshock Expression",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:\\(\\)\\{:;\\};|\\(\\) \\{:;\\};|\\(\\) \\{ :;\\};|\\(\\) \\{ :; \\};)"
+    },
+    {
+      "id": "SIGMA-6CC5FCEB-9A71-4C23-AEEB-963ABE0B",
+      "severity": "P1",
+      "title": "Suspicious Use of /dev/tcp",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:cat \u003c/dev/tcp/|exec 3\u003c\u003e/dev/tcp/|echo \u003e/dev/tcp/|bash -i \u003e\u0026 /dev/tcp/|sh -i \u003e\u0026 /dev/udp/|0\u003c\u0026196;exec 196\u003c\u003e/dev/tcp/|exec 5\u003c\u003e/dev/tcp/|\\(sh\\)0\u003e/dev/tcp/|bash -c |echo -e )"
+    },
+    {
+      "id": "SIGMA-8EC2C8B4-557A-4121-B87C-5DFB3A60",
+      "severity": "P0",
+      "title": "JexBoss Command Sequence",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:bash -c /bin/bash|\u0026/dev/tcp/)"
+    },
+    {
+      "id": "SIGMA-C67FC22A-0BE5-4B4F-AAD5-2B32C4B6",
+      "severity": "P0",
+      "title": "Symlink Etc Passwd",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:ln -s -f /etc/passwd|ln -s /etc/passwd)"
+    },
+    {
+      "id": "SIGMA-E76B413A-83D0-4B94-8E4C-85DB4A5B",
+      "severity": "P1",
+      "title": "Suspicious OpenSSH Daemon Error",
+      "log_type": "ssh_auth",
+      "pattern": "(?i)(?:unexpected internal error|unknown or unsupported key type|invalid certificate signing key|invalid elliptic curve value|incorrect signature|error in libcrypto|unexpected bytes remain after decoding|fatal: buffer_get_string: bad string|Local: crc32 compensation attack|bad client public DH value|Corrupted MAC on input)"
+    },
+    {
+      "id": "SIGMA-49F5DFC1-F92E-4D34-96FA-FEBA3F6A",
+      "severity": "P1",
+      "title": "Disabling Security Tools - Builtin",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:stopping iptables|stopping ip6tables|stopping firewalld|stopping cbdaemon|stopping falcon-sensor)"
+    },
+    {
+      "id": "SIGMA-C8E35E96-19CE-4F16-AEB6-FD5588DC",
+      "severity": "P0",
+      "title": "Suspicious Named Error",
+      "log_type": "syslog",
+      "pattern": "(?i)(?: dropping source port zero packet from | denied AXFR from | exiting \\(due to fatal error\\))"
+    },
+    {
+      "id": "SIGMA-377F33A1-4B36-4EE1-ACEE-1DBE4B43",
+      "severity": "P1",
+      "title": "Suspicious VSFTPD Error Messages",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:Connection refused: too many sessions for this address\\.|Connection refused: tcp_wrappers denial\\.|Bad HTTP verb\\.|port and pasv both active|pasv and port both active|Transfer done \\(but failed to open directory\\)\\.|Could not set file modification time\\.|bug: pid active in ptrace_sandbox_free|PTRACE_SETOPTIONS failure|weird status:|couldn|syscall \\* out of bounds|syscall not permitted:|syscall validate failed:|Input line too long\\.|poor buffer accounting in str_netfd_alloc|vsf_sysutil_read_loop)"
+    },
+    {
+      "id": "SIGMA-00EEE2A5-FDB0-4746-A21D-E43FBDEA",
+      "severity": "P1",
+      "title": "Linux Doas Conf File Creation",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/etc/doas\\.conf)"
+    },
+    {
+      "id": "SIGMA-179B3686-6271-4D87-807D-17D843A8",
+      "severity": "P0",
+      "title": "Suspicious Filename with Embedded Base64 Commands",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:\\{base64,-d\\})"
+    },
+    {
+      "id": "SIGMA-13F08F54-E705-4498-91FD-CCE9D9CE",
+      "severity": "P2",
+      "title": "Potentially Suspicious Shell Script Creation in Profile Folder",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/etc/profile\\.d/)"
+    },
+    {
+      "id": "SIGMA-C0239255-822C-4630-B7F1-35362BCB",
+      "severity": "P0",
+      "title": "Triple Cross eBPF Rootkit Default LockFile",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/tmp/rootlog)"
+    },
+    {
+      "id": "SIGMA-1A2EA919-D11D-4D1E-8535-06CDA13B",
+      "severity": "P0",
+      "title": "Triple Cross eBPF Rootkit Default Persistence",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:ebpfbackdoor)"
+    },
+    {
+      "id": "SIGMA-35A05C60-9012-49B6-A11F-6BAB741C",
+      "severity": "P1",
+      "title": "Wget Creating Files in Tmp Directory",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/var/tmp/)"
+    },
+    {
+      "id": "SIGMA-A46C93B7-55ED-4D27-A41B-C259456C",
+      "severity": "P0",
+      "title": "Linux Crypto Mining Pool Connections",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:pool\\.minexmr\\.com|fr\\.minexmr\\.com|de\\.minexmr\\.com|sg\\.minexmr\\.com|ca\\.minexmr\\.com|us-west\\.minexmr\\.com|pool\\.supportxmr\\.com|mine\\.c3pool\\.com|xmr-eu1\\.nanopool\\.org|xmr-eu2\\.nanopool\\.org|xmr-us-east1\\.nanopool\\.org|xmr-us-west1\\.nanopool\\.org|xmr-asia1\\.nanopool\\.org|xmr-jp1\\.nanopool\\.org|xmr-au1\\.nanopool\\.org|xmr\\.2miners\\.com|xmr\\.hashcity\\.org|xmr\\.f2pool\\.com|xmrpool\\.eu|pool\\.hashvault\\.pro|moneroocean\\.stream|monerocean\\.stream)"
+    },
+    {
+      "id": "SIGMA-C4568F5D-131F-4E78-83D4-45B2DA0E",
+      "severity": "P0",
+      "title": "Communication To LocaltoNet Tunneling Service Initiated - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:\\.localto\\.net|\\.localtonet\\.com)"
+    },
+    {
+      "id": "SIGMA-19BF6FDB-7721-4F3D-867F-53467F6A",
+      "severity": "P0",
+      "title": "Communication To Ngrok Tunneling Service - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:tunnel\\.us\\.ngrok\\.com|tunnel\\.eu\\.ngrok\\.com|tunnel\\.ap\\.ngrok\\.com|tunnel\\.au\\.ngrok\\.com|tunnel\\.sa\\.ngrok\\.com|tunnel\\.jp\\.ngrok\\.com|tunnel\\.in\\.ngrok\\.com)"
+    },
+    {
+      "id": "SIGMA-BB382FD5-B454-47EA-A264-1828E4C7",
+      "severity": "P1",
+      "title": "Shell Invocation via Apt - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/apt-get|APT::Update::Pre-Invoke::=)"
+    },
+    {
+      "id": "SIGMA-BED26DEA-4525-47F4-B24A-76E30E44",
+      "severity": "P0",
+      "title": "Audit Rules Deleted Via Auditctl",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/auditctl)"
+    },
+    {
+      "id": "SIGMA-36388120-B3F1-4CE9-B50B-280D9A7F",
+      "severity": "P0",
+      "title": "Kaspersky Endpoint Security Stopped Via CommandLine - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/systemctl)"
+    },
+    {
+      "id": "SIGMA-8C1A5675-CB85-452F-A298-B01B22A5",
+      "severity": "P0",
+      "title": "Suspicious Invocation of Shell via AWK - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bin/bash|/bin/dash|/bin/fish|/bin/sh|/bin/zsh|BEGIN \\{system)"
+    },
+    {
+      "id": "SIGMA-E2072CAB-8C9A-459B-B63C-40AE79E2",
+      "severity": "P2",
+      "title": "Decode Base64 Encoded Text",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/base64)"
+    },
+    {
+      "id": "SIGMA-BA592C6D-6888-43C3-B8C6-689B8FE4",
+      "severity": "P1",
+      "title": "Linux Base64 Encoded Pipe to Shell",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:base64 |\\| \"/bin/bash|\\| \"/bin/sh|\\| /bin/bash|\\| /bin/sh|\\| bash |\\|\"/bin/bash|\\|\"/bin/sh|\\|/bin/bash|\\|/bin/sh|\\|bash |\\| bash|\\| bash\"|\\|bash\")"
+    },
+    {
+      "id": "SIGMA-FE2F9663-41CB-47E2-B954-8A228F3B",
+      "severity": "P1",
+      "title": "Linux Base64 Encoded Shebang In CLI",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:IyEvYmluL2Jhc2|IyEvYmluL2Rhc2|IyEvYmluL3pza|IyEvYmluL2Zpc2|IyEvYmluL3No)"
+    },
+    {
+      "id": "SIGMA-7692F583-BD30-4008-8615-75DAB3F0",
+      "severity": "P1",
+      "title": "Enable BPF Kprobes Tracing",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:echo 1 \u003e|/sys/kernel/debug/tracing/events/kprobes/|/myprobe/enable|/myretprobe/enable)"
+    },
+    {
+      "id": "SIGMA-F8341CB2-EE25-43FA-A975-D8A5A971",
+      "severity": "P1",
+      "title": "BPFtrace Unsafe Option Usage",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:bpftrace|--unsafe)"
+    },
+    {
+      "id": "SIGMA-3A716279-C18C-4488-83BE-F9ECECBF",
+      "severity": "P2",
+      "title": "Linux Setgid Capability Set on a Binary via Setcap Utility",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/setcap|cap_setgid)"
+    },
+    {
+      "id": "SIGMA-ED447910-BC30-4575-A598-3A2E4951",
+      "severity": "P2",
+      "title": "Linux Setuid Capability Set on a Binary via Setcap Utility",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/setcap|cap_setuid)"
+    },
+    {
+      "id": "SIGMA-D8D97D51-122D-4CDD-9E2F-01B4B493",
+      "severity": "P2",
+      "title": "Capabilities Discovery - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/getcap)"
+    },
+    {
+      "id": "SIGMA-DB1AC3BE-F606-4E3A-89E0-9607CBE6",
+      "severity": "P0",
+      "title": "Capsh Shell Invocation - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/capsh)"
+    },
+    {
+      "id": "SIGMA-904F6442-3B57-4B3F-987C-1559F58C",
+      "severity": "P1",
+      "title": "Shell Spawned by Celery Worker Process",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/busybox|celery|/python|/python3|/python3\\.)"
+    },
+    {
+      "id": "SIGMA-34979410-E4B5-4E5D-8CFB-389FDFF0",
+      "severity": "P1",
+      "title": "Remove Immutable File Attribute",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/chattr)"
+    },
+    {
+      "id": "SIGMA-F2BED782-994E-4F40-9CD5-518198CB",
+      "severity": "P2",
+      "title": "Linux Sudo Chroot Execution",
+      "log_type": "syslog",
+      "pattern": "(?i)(?: --chroot |sudo -R )"
+    },
+    {
+      "id": "SIGMA-3FCC9B35-39E4-44C0-A2AD-9E82B690",
+      "severity": "P0",
+      "title": "Syslog Clearing or Removal Via System Utilities",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/dev/null|/dev/null |/var/log/syslog|/var/log/syslog|/shred|/truncate|/var/log/syslog|--size|/unlink|/var/log/syslog|journalctl --vacuum|journalctl --rotate| \u003e /var/log/syslog| \u003e/var/log/syslog| \u003e\\| /var/log/syslog|: \u003e /var/log/syslog|:\u003e /var/log/syslog|:\u003e/var/log/syslog|\u003e\\|/var/log/syslog)"
+    },
+    {
+      "id": "SIGMA-FA4AAED5-4FE0-498D-BBC0-08E33463",
+      "severity": "P0",
+      "title": "Copy Passwd Or Shadow From TMP Path",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:passwd|shadow)"
+    },
+    {
+      "id": "SIGMA-403ED92C-B7EC-4EDD-9947-5B535EE1",
+      "severity": "P2",
+      "title": "Crontab Enumeration",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/crontab)"
+    },
+    {
+      "id": "SIGMA-C2E234DE-03A3-41E1-B39A-1E56DC17",
+      "severity": "P1",
+      "title": "Remove Scheduled Cron Task/Job",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:crontab)"
+    },
+    {
+      "id": "SIGMA-9069EA3C-B213-4C52-BE13-86506A22",
+      "severity": "P0",
+      "title": "Linux Crypto Mining Indicators",
+      "log_type": "syslog",
+      "pattern": "(?i)(?: --cpu-priority=|--donate-level=0| -o pool\\.| --nicehash| --algo=rx/0 |stratum\\+tcp://|stratum\\+udp://|sh -c /sbin/modprobe msr allow_writes=on|LS1kb25hdGUtbGV2ZWw9|0tZG9uYXRlLWxldmVsP|tLWRvbmF0ZS1sZXZlbD|c3RyYXR1bSt0Y3A6Ly|N0cmF0dW0rdGNwOi8v|zdHJhdHVtK3RjcDovL|c3RyYXR1bSt1ZHA6Ly|N0cmF0dW0rdWRwOi8v|zdHJhdHVtK3VkcDovL)"
+    },
+    {
+      "id": "SIGMA-A2D9E2F3-0F43-4C7A-BCD9-9ACFC0D7",
+      "severity": "P0",
+      "title": "Suspicious Download and Execute Pattern via Curl/Wget",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/dev/shm/)"
+    },
+    {
+      "id": "SIGMA-2953194B-E33C-4859-B9E8-05948C16",
+      "severity": "P2",
+      "title": "DD File Overwrite",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bin/dd|/usr/bin/dd|if=/dev/zero|if=/dev/null)"
+    },
+    {
+      "id": "SIGMA-4CAD6C64-D6DF-42D6-8DAE-EB78DEFD",
+      "severity": "P1",
+      "title": "Potential Linux Process Code Injection Via DD Utility",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/proc/)"
+    },
+    {
+      "id": "SIGMA-84C9E83C-599A-458A-A0CB-0ECCE44E",
+      "severity": "P1",
+      "title": "UFW Disable Attempt",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:disable|/ufw-init| force-stop| flush)"
+    },
+    {
+      "id": "SIGMA-BED978F8-7F3A-432B-82C5-9286A9B3",
+      "severity": "P0",
+      "title": "Shell Invocation via Env Command - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bin/bash|/bin/dash|/bin/fish|/bin/sh|/bin/zsh)"
+    },
+    {
+      "id": "SIGMA-33E814E0-1F00-4E43-9C34-31FB7AE2",
+      "severity": "P1",
+      "title": "ESXi Network Configuration Discovery Via ESXCLI",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/esxcli|network)"
+    },
+    {
+      "id": "SIGMA-9691F58D-92C1-4416-8BF3-2EDD753E",
+      "severity": "P0",
+      "title": "ESXi Admin Permission Assigned To Account Via ESXCLI",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/esxcli|system| permission )"
+    },
+    {
+      "id": "SIGMA-F41DADA5-3F56-4232-8503-3FB7F9CF",
+      "severity": "P1",
+      "title": "ESXi Storage Information Discovery Via ESXCLI",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/esxcli|storage)"
+    },
+    {
+      "id": "SIGMA-38EB1DBB-011F-40B1-A126-CF03A021",
+      "severity": "P1",
+      "title": "ESXi Syslog Configuration Change Via ESXCLI",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/esxcli|system|syslog|config)"
+    },
+    {
+      "id": "SIGMA-E80273E1-9FAF-40BC-BD85-DBAFF104",
+      "severity": "P1",
+      "title": "ESXi System Information Discovery Via ESXCLI",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/esxcli|system)"
+    },
+    {
+      "id": "SIGMA-B28E4EB3-8BBC-4F0C-819F-EDFE8E2F",
+      "severity": "P1",
+      "title": "ESXi Account Creation Via ESXCLI",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/esxcli|system |account )"
+    },
+    {
+      "id": "SIGMA-5F1573A7-363B-4114-9208-AD7A61DE",
+      "severity": "P1",
+      "title": "ESXi VM List Discovery Via ESXCLI",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/esxcli|vm process)"
+    },
+    {
+      "id": "SIGMA-2992AC4D-31E9-4325-99F2-B18A7322",
+      "severity": "P1",
+      "title": "ESXi VM Kill Via ESXCLI",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/esxcli|vm process)"
+    },
+    {
+      "id": "SIGMA-D54C2F06-ACA9-4E2B-81C9-5317858F",
+      "severity": "P1",
+      "title": "ESXi VSAN Information Discovery Via ESXCLI",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/esxcli)"
+    },
+    {
+      "id": "SIGMA-D3FEB4EE-FF1D-4D3D-BD10-5B28A238",
+      "severity": "P2",
+      "title": "File and Directory Discovery - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:(?:(.){200,})|/findmnt|/mlocate)"
+    },
+    {
+      "id": "SIGMA-30AED7B6-D2C1-4EAF-9382-B6BC43E5",
+      "severity": "P2",
+      "title": "File Deletion",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/shred|/unlink)"
+    },
+    {
+      "id": "SIGMA-6ADFBF8F-52BE-4444-9BAC-81B53962",
+      "severity": "P0",
+      "title": "Shell Execution via Find - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bin/bash|/bin/dash|/bin/fish|/bin/sh|/bin/zsh)"
+    },
+    {
+      "id": "SIGMA-4B09C71E-4269-4111-9CDD-107D8867",
+      "severity": "P0",
+      "title": "Shell Execution via Flock - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bin/bash|/bin/dash|/bin/fish|/bin/sh|/bin/zsh|/flock)"
+    },
+    {
+      "id": "SIGMA-9B5DE532-A757-4D70-946C-1F3E44F4",
+      "severity": "P0",
+      "title": "Shell Execution GCC  - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bin/bash,-s|/bin/dash,-s|/bin/fish,-s|/bin/sh,-s|/bin/zsh,-s|-wrapper)"
+    },
+    {
+      "id": "SIGMA-47B3BBD4-1BF7-48CC-84AB-995362AA",
+      "severity": "P0",
+      "title": "Shell Execution via Git - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:bash 0\u003c\u00261|dash 0\u003c\u00261|sh 0\u003c\u00261)"
+    },
+    {
+      "id": "SIGMA-D27AB432-2199-483F-A297-03633C05",
+      "severity": "P2",
+      "title": "OS Architecture Discovery Via Grep",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:aarch64|x86_64)"
+    },
+    {
+      "id": "SIGMA-8A46F16C-8C4C-82D1-B121-0FDD3BA7",
+      "severity": "P1",
+      "title": "Group Has Been Deleted Via Groupdel",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/groupdel)"
+    },
+    {
+      "id": "SIGMA-78A80655-A51E-4669-BC6B-E9D206A4",
+      "severity": "P2",
+      "title": "Install Root Certificate",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/update-ca-certificates|/update-ca-trust)"
+    },
+    {
+      "id": "SIGMA-700FB7E8-2981-401C-8430-BE58E189",
+      "severity": "P1",
+      "title": "Suspicious Package Installed - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:netcat|wireshark|tshark|openconnect|proxychains|/apt-get|install|--install|localinstall|install)"
+    },
+    {
+      "id": "SIGMA-3BE619F4-D9EC-4EA8-A173-18FDD019",
+      "severity": "P1",
+      "title": "Flush Iptables Ufw Chain",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/iptables|/xtables-legacy-multi|/iptables-legacy-multi|/ip6tables|/ip6tables-legacy-multi|ufw-logging-deny|ufw-logging-allow|ufw6-logging-deny|ufw6-logging-allow)"
+    },
+    {
+      "id": "SIGMA-676381A6-15CA-4D73-A9C8-6A22E970",
+      "severity": "P2",
+      "title": "Local Groups Discovery Attempt - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/getent| group| gshadow|/groups|/emacs|/makemap|/sqlite3|gshadow|/ypcat)"
+    },
+    {
+      "id": "SIGMA-E34CFA0C-0A50-4210-9CB3-5632D08E",
+      "severity": "P0",
+      "title": "Potential GobRAT File Discovery Via Grep",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:apached|sshd\\.sh|zone\\.arm)"
+    },
+    {
+      "id": "SIGMA-9D779CE8-5256-4B13-8B6F-B91C602B",
+      "severity": "P2",
+      "title": "Named Pipe Created Via Mkfifo",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/mkfifo)"
+    },
+    {
+      "id": "SIGMA-999C3B12-0A8C-40B6-8E13-DD7D62B7",
+      "severity": "P1",
+      "title": "Potentially Suspicious Named Pipe Created Via Mkfifo",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/mkfifo| /tmp/)"
+    },
+    {
+      "id": "SIGMA-EC52985A-D024-41E3-8FF6-14169039",
+      "severity": "P1",
+      "title": "Mount Execution With Hidepid Parameter",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/mount|hidepid=2)"
+    },
+    {
+      "id": "SIGMA-7F734ED0-4F47-46C0-837F-6EE62505",
+      "severity": "P0",
+      "title": "Potential Netcat Reverse Shell Execution",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/nc\\.openbsd|/nc\\.traditional|/netcat\\.openbsd|/netcat\\.traditional|/netcat| pdksh|/bin/ash|/bin/bash|/bin/bsh|/bin/csh|/bin/ksh|/bin/pdksh|/bin/sh|/bin/tcsh|/bin/zsh|\\$IFSash|\\$IFSbash|\\$IFSbsh|\\$IFScsh|\\$IFSksh|\\$IFSpdksh|\\$IFSsh|\\$IFStcsh|\\$IFSzsh)"
+    },
+    {
+      "id": "SIGMA-093D68C7-762A-42F4-9F46-95E79142",
+      "severity": "P0",
+      "title": "Shell Execution via Nice - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bin/bash|/bin/dash|/bin/fish|/bin/sh|/bin/zsh)"
+    },
+    {
+      "id": "SIGMA-E4FFE466-6FF8-48D4-94BD-E32D1A60",
+      "severity": "P1",
+      "title": "Nohup Execution",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/nohup)"
+    },
+    {
+      "id": "SIGMA-457DF417-8B9D-4912-85F3-9DBDA39C",
+      "severity": "P0",
+      "title": "Suspicious Nohup Execution",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/nohup)"
+    },
+    {
+      "id": "SIGMA-6EEA1BF6-F8D2-488A-A742-E6EF6C1B",
+      "severity": "P0",
+      "title": "OMIGOD SCX RunAsProvider ExecuteScript",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/var/opt/microsoft/scx/tmp|/etc/opt/microsoft/scx/conf/tmpdir/scx)"
+    },
+    {
+      "id": "SIGMA-21541900-27A9-4454-9C4C-3F0A4240",
+      "severity": "P0",
+      "title": "OMIGOD SCX RunAsProvider ExecuteShellCommand",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/var/opt/microsoft/scx/tmp|/bin/sh)"
+    },
+    {
+      "id": "SIGMA-259DF6BC-003F-4306-9F54-4FF1A08F",
+      "severity": "P0",
+      "title": "Potential Perl Reverse Shell Execution",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:fdopen\\(|::Socket::INET|Socket|connect)"
+    },
+    {
+      "id": "SIGMA-C6714A24-D7D5-4283-A36B-3FFD091D",
+      "severity": "P0",
+      "title": "Potential PHP Reverse Shell",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:fsockopen)"
+    },
+    {
+      "id": "SIGMA-97DE11CD-4B67-4ABF-9A8B-1020E670",
+      "severity": "P1",
+      "title": "Pnscan Binary Data Transmission Activity",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:(?:-(W|R)\\s?(\\s|\"|')([0-9a-fA-F]{2}\\s?){2,20}(\\s|\"|')))"
+    },
+    {
+      "id": "SIGMA-72F4AB3F-787D-495D-A55D-68C2FF46",
+      "severity": "P2",
+      "title": "Connection Proxy",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:http_proxy=|https_proxy=)"
+    },
+    {
+      "id": "SIGMA-D7A650C4-226C-451E-948F-CC490DB5",
+      "severity": "P1",
+      "title": "PUA - TruffleHog Execution - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?: docker --image | GitHub | Jira | Slack | Confluence | SharePoint | --results=verified|/trufflehog)"
+    },
+    {
+      "id": "SIGMA-55E862A8-DD9C-4651-807A-F21FCAD5",
+      "severity": "P0",
+      "title": "Python One-Liners with Base64 Decoding - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:import|base64|\\.decode|b16decode|b32decode|b32hexdecode|b64decode|b85decode|z85decode|/python)"
+    },
+    {
+      "id": "SIGMA-3F0F5957-04F8-4792-AD89-192B0303",
+      "severity": "P1",
+      "title": "Python WebServer Execution - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/python|/python2|/python3|/python2\\.|/python3\\.|http\\.server|SimpleHTTPServer)"
+    },
+    {
+      "id": "SIGMA-C4042D54-110D-45DD-A0E1-05C47822",
+      "severity": "P1",
+      "title": "Python Spawning Pretty TTY Via PTY Module",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:import pty|from pty |/python|/python2|/python3|/python2\\.|/python3\\.)"
+    },
+    {
+      "id": "SIGMA-32E62BC7-3DE0-4BB1-90AF-532978FE",
+      "severity": "P0",
+      "title": "Python Reverse Shell Execution Via PTY And Socket Modules",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:python|import|socket|\\.connect)"
+    },
+    {
+      "id": "SIGMA-2D2F44FF-4611-4778-A8FC-323A0E98",
+      "severity": "P0",
+      "title": "Inline Python Execution - Spawn Shell Via OS System Library",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:os\\.system\\(|/bin/bash|/bin/dash|/bin/fish|/bin/sh|/bin/zsh|/python|/python2|/python3|/python2\\.|/python3\\.)"
+    },
+    {
+      "id": "SIGMA-1F6B8CD4-3E60-47CC-B282-5AA1CBC9",
+      "severity": "P2",
+      "title": "Remote Access Tool - Team Viewer Session Started On Linux Host",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/TeamViewer_Service|/TeamViewer_Desktop|/TeamViewer_Desktop --IPCport 5939 --Module 1)"
+    },
+    {
+      "id": "SIGMA-11063EC2-DE63-4153-935E-B1A8B9E6",
+      "severity": "P2",
+      "title": "Linux Remote System Discovery",
+      "log_type": "syslog",
+      "pattern": "(?i)(?: 192\\.168\\.| 172\\.16\\.| 172\\.17\\.| 172\\.18\\.| 172\\.19\\.| 172\\.20\\.| 172\\.21\\.| 172\\.22\\.| 172\\.23\\.| 172\\.24\\.| 172\\.25\\.| 172\\.26\\.| 172\\.27\\.| 172\\.28\\.| 172\\.29\\.| 172\\.30\\.| 172\\.31\\.| 169\\.254\\.)"
+    },
+    {
+      "id": "SIGMA-95D61234-7F56-465C-6F2D-B562C6FE",
+      "severity": "P2",
+      "title": "Linux Package Uninstall",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/apt-get|remove|--remove |remove)"
+    },
+    {
+      "id": "SIGMA-E2326866-609F-4015-AEA9-7EC634E8",
+      "severity": "P0",
+      "title": "Shell Execution via Rsync - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bash |/dash |/tcsh |'bash |'dash |'tcsh |/rsync|/rsyncd)"
+    },
+    {
+      "id": "SIGMA-B8BDAC18-C06E-4016-AC30-221553E7",
+      "severity": "P1",
+      "title": "Potential Ruby Reverse Shell",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:rsocket|TCPSocket| pdksh)"
+    },
+    {
+      "id": "SIGMA-6B14BAC8-3E3A-4324-8109-42F0546A",
+      "severity": "P1",
+      "title": "Scheduled Cron Task/Job - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:crontab)"
+    },
+    {
+      "id": "SIGMA-C9D8B7FD-78E4-44FE-88F6-599135D4",
+      "severity": "P2",
+      "title": "Security Software Discovery - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/egrep|nessusd|td-agent|packetbeat|filebeat|auditbeat|osqueryd|cbagentd|falcond)"
+    },
+    {
+      "id": "SIGMA-E3A8A052-111F-4606-9AEE-F28EBEB7",
+      "severity": "P1",
+      "title": "Disabling Security Tools",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/service|cbdaemon|/chkconfig|cbdaemon|/systemctl|cbdaemon|/systemctl|cbdaemon|disable|/systemctl|falcon-sensor|/systemctl|disable|falcon-sensor|/systemctl|firewalld|/systemctl|firewalld|disable|/service|iptables|/service|ip6tables|/chkconfig|iptables|/chkconfig|ip6tables|/setenforce)"
+    },
+    {
+      "id": "SIGMA-C21C4EAA-BA2E-419A-92B2-8371703C",
+      "severity": "P2",
+      "title": "Setuid and Setgid",
+      "log_type": "syslog",
+      "pattern": "(?i)(?: chmod u\\+s| chmod g\\+s|chown root)"
+    },
+    {
+      "id": "SIGMA-8737B7F6-8DF3-4BB7-B1DA-06019B99",
+      "severity": "P0",
+      "title": "Shell Invocation Via Ssh - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bin/bash|/bin/dash|/bin/fish|/bin/sh|/bin/zsh|sh 0\u003c\u00262 1\u003e\u00262|sh 1\u003e\u00262 0\u003c\u00262|ProxyCommand=;|permitlocalcommand=yes|localhost)"
+    },
+    {
+      "id": "SIGMA-F9B3EDC5-3322-4FC7-8AA3-245D646C",
+      "severity": "P1",
+      "title": "Potential Linux Amazon SSM Agent Hijacking",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/amazon-ssm-agent|-register |-code |-region )"
+    },
+    {
+      "id": "SIGMA-746C86FB-CCDA-4816-8997-01386263",
+      "severity": "P2",
+      "title": "Container Residence Discovery Via Proc Virtual FS",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/proc/2/|/proc/|/cgroup|/sched)"
+    },
+    {
+      "id": "SIGMA-B86D356D-6093-443D-971C-9B07DB58",
+      "severity": "P1",
+      "title": "Suspicious Curl Change User Agents - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?: --user-agent )"
+    },
+    {
+      "id": "SIGMA-11701DE9-D5A5-44AA-8238-84252F13",
+      "severity": "P2",
+      "title": "Docker Container Discovery Via Dockerenv Listing",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:\\.dockerenv)"
+    },
+    {
+      "id": "SIGMA-5CD16C8F-44A6-4654-81E7-A84D6DB5",
+      "severity": "P0",
+      "title": "Process Execution From Shared Memory Directory",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/dev/shm/)"
+    },
+    {
+      "id": "SIGMA-8344C0E5-5783-47CC-9CF9-A0F7FD03",
+      "severity": "P1",
+      "title": "Potential Discovery Activity Using Find - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:-perm -4000|-perm -2000|-perm 0777|-perm -222|-perm -o w|-perm -o x|-perm -u=s|-perm -g=s)"
+    },
+    {
+      "id": "SIGMA-CFEC9D29-64EC-4A0F-9FFE-0FDB856D",
+      "severity": "P1",
+      "title": "Suspicious Git Clone - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?: clone |exploit|vulnerability|RemoteCodeExecution|Invoke-|ProofOfConcept|proxyshell|log4shell|eternalblue|eternal-blue)"
+    },
+    {
+      "id": "SIGMA-1182F3B3-E716-4EFA-99AB-D2685D04",
+      "severity": "P0",
+      "title": "History File Deletion",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/unlink|/shred|/\\.bash_history|/\\.zsh_history|_history|\\.history|zhistory)"
+    },
+    {
+      "id": "SIGMA-D7821FF1-4527-4E33-9F84-D0D57FA2",
+      "severity": "P1",
+      "title": "Print History File Contents",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/\\.bash_history|/\\.zsh_history|_history|\\.history|zhistory)"
+    },
+    {
+      "id": "SIGMA-A015E032-146D-4717-8944-7A188412",
+      "severity": "P0",
+      "title": "Linux HackTool Execution",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/cobaltstrike|/teamserver|/crackmapexec|/havoc|/merlin-agent|/merlinServer-Linux-x64|/msfconsole|/msfvenom|/ps-empire server|/ps-empire|/sliver-client|/sliver-server|/Villain\\.py|/aircrack-ng|/bloodhound-python|/bpfdos|/ebpfkit|/evil-winrm|/hashcat|/hoaxshell\\.py|/hydra|/ncrack|/nxc-ubuntu-latest|/pidhide|/pspy32|/pspy32s|/pspy64|/pspy64s|/setoolkit|/sqlmap|/writeblocker|/linpeas|/autorecon|/httpx|/legion|/naabu|/netdiscover|/nuclei|/recon-ng|/sniper|/dirbuster|/eyewitness|/feroxbuster|/gobuster|/wfuzz|/whatweb|/joomscan|/nikto|/wpscan)"
+    },
+    {
+      "id": "SIGMA-43E26EB5-CD58-48D1-8CE9-A273F5D2",
+      "severity": "P2",
+      "title": "Potential Container Discovery Via Inodes Listing",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:(?:(?:\\s-[^-\\s]{0,20}d|\\s--directory\\s))|(?:(?:\\s-[^-\\s]{0,20}i|\\s--inode\\s)))"
+    },
+    {
+      "id": "SIGMA-EA3ECAD2-DB86-4A89-AD0B-132A10D2",
+      "severity": "P1",
+      "title": "Interactive Bash Suspicious Children",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:-c import |base64|pty\\.spawn|whoami|iptables|/netcat|bash -i)"
+    },
+    {
+      "id": "SIGMA-D292E0AF-9A18-420C-9525-EC0AC393",
+      "severity": "P0",
+      "title": "Suspicious Java Children Processes",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bin/sh|python)"
+    },
+    {
+      "id": "SIGMA-880973F3-9708-491C-A77B-2A35A192",
+      "severity": "P1",
+      "title": "Linux Shell Pipe to Shell",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/bin/bash -c |/bin/sh -c |bash -c |sh -c |\\| \"/bin/bash|\\| \"/bin/sh|\\| /bin/bash|\\| /bin/sh|\\| bash |\\|\"/bin/bash|\\|\"/bin/sh|\\|/bin/bash|\\|/bin/sh|\\|bash |\\| bash|\\| bash\"|\\|bash\")"
+    },
+    {
+      "id": "SIGMA-0F79C4D2-4E1F-4683-9C36-B5469A66",
+      "severity": "P1",
+      "title": "Access of Sudoers File Content",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/egrep|/emacs|/fgrep| /etc/sudoers)"
+    },
+    {
+      "id": "SIGMA-0CF7A157-8879-41A2-8F55-388DD237",
+      "severity": "P0",
+      "title": "Linux Recon Indicators",
+      "log_type": "syslog",
+      "pattern": "(?i)(?: -name \\.htpasswd| -perm -4000 )"
+    },
+    {
+      "id": "SIGMA-F0025A69-E1B7-4DDA-A53C-DB21FA2D",
+      "severity": "P0",
+      "title": "Script Interpreter Spawning Credential Scanner - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/trufflehog|/gitleaks|trufflehog|gitleaks)"
+    },
+    {
+      "id": "SIGMA-42DF45E7-E6E9-43B5-8F26-BEC5B39C",
+      "severity": "P2",
+      "title": "System Information Discovery",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/uname|/hostname|/uptime|/lspci|/dmidecode|/lscpu|/lsmod)"
+    },
+    {
+      "id": "SIGMA-4C519226-F0CD-4471-BD2F-6FBB2BB6",
+      "severity": "P2",
+      "title": "System Network Connections Discovery - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/netstat|/sockstat)"
+    },
+    {
+      "id": "SIGMA-E7BD1CFA-B446-4C88-8AFB-403BCD79",
+      "severity": "P2",
+      "title": "System Network Discovery - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/etc/resolv\\.conf|/firewall-cmd|/iptables|/netstat|/ifconfig|/systemd-resolve|/route)"
+    },
+    {
+      "id": "SIGMA-C172B7B5-F3A1-4AF2-90B7-822C63DF",
+      "severity": "P0",
+      "title": "Mask System Power Settings Via Systemctl",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:suspend\\.target|hibernate\\.target|hybrid-sleep\\.target|/systemctl)"
+    },
+    {
+      "id": "SIGMA-31545105-3444-4584-BEBF-C4663532",
+      "severity": "P1",
+      "title": "Touch Suspicious Service File",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/touch|\\.service)"
+    },
+    {
+      "id": "SIGMA-0326C3C8-7803-4A0F-8C5C-368F747F",
+      "severity": "P0",
+      "title": "Triple Cross eBPF Rootkit Execve Hijack",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:execve_hijack)"
+    },
+    {
+      "id": "SIGMA-22236D75-D5A0-4287-BF06-C93B1770",
+      "severity": "P0",
+      "title": "Triple Cross eBPF Rootkit Install Commands",
+      "log_type": "syslog",
+      "pattern": "(?i)(?: enp0s3 | qdisc | filter )"
+    },
+    {
+      "id": "SIGMA-08F26069-6F80-474B-8D1F-D971C6FE",
+      "severity": "P1",
+      "title": "User Has Been Deleted Via Userdel",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/userdel)"
+    },
+    {
+      "id": "SIGMA-6A50F16C-3B7B-42D1-B081-0FDD3BA7",
+      "severity": "P1",
+      "title": "User Added To Root/Sudoers Group Using Usermod",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:/usermod|-aG root|-aG sudoers)"
+    },
+    {
+      "id": "SIGMA-7AB8F73A-FCFF-428B-84AA-6A5FF787",
+      "severity": "P0",
+      "title": "Vim GTFOBin Abuse - Linux",
+      "log_type": "syslog",
+      "pattern": "(?i)(?::shell|/bin/bash|/bin/dash|/bin/fish|/bin/sh|/bin/csh|/bin/ksh|/bin/zsh|/bin/tmux|/vimdiff| --cmd )"
+    },
+    {
+      "id": "SIGMA-CF610C15-ED71-46E1-BDF8-2BD1A99D",
+      "severity": "P1",
+      "title": "Download File To Potentially Suspicious Directory Via Wget",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:(?:\\s-O\\s)|--output-document)"
+    },
+    {
+      "id": "SIGMA-4E25AF4B-246D-44EA-8563-E42AACAB",
+      "severity": "P1",
+      "title": "Potential Xterm Reverse Shell",
+      "log_type": "syslog",
+      "pattern": "(?i)(?:-display)"
+    },
+    {
+      "id": "SIGMA-1DA8CE0B-855D-4004-8860-7D64D420",
+      "severity": "P0",
+      "title": "Apache Worker Child Segmentation Fault",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:exit signal Segmentation fault)"
+    },
+    {
+      "id": "SIGMA-E9A2B582-3F6A-48AC-B4A1-6849CDC5",
+      "severity": "P1",
+      "title": "Apache Threading Error",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:__pthread_tpp_change_priority: Assertion `new_prio == -1 \\|\\| \\(new_prio \u003e= fifo_min_prio \u0026\u0026 new_prio \u003c= fifo_max_prio\\))"
+    },
+    {
+      "id": "SIGMA-59EC40BB-322E-40AB-808D-84FA690D",
+      "severity": "P0",
+      "title": "Nginx Core Dump",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:exited on signal 6 \\(core dumped\\))"
+    },
+    {
+      "id": "SIGMA-195C1119-EF07-4909-BB12-E66F5E07",
+      "severity": "P1",
+      "title": "Download from Suspicious Dyndns Hosts",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:\\.hopto\\.org|\\.no-ip\\.org|\\.no-ip\\.info|\\.no-ip\\.biz|\\.no-ip\\.com|\\.noip\\.com|\\.ddns\\.name|\\.myftp\\.org|\\.myftp\\.biz|\\.serveblog\\.net|\\.servebeer\\.com|\\.servemp3\\.com|\\.serveftp\\.com|\\.servequake\\.com|\\.servehalflife\\.com|\\.servehttp\\.com|\\.servegame\\.com|\\.servepics\\.com|\\.myvnc\\.com|\\.ignorelist\\.com|\\.jkub\\.com|\\.dlinkddns\\.com|\\.jumpingcrab\\.com|\\.ddns\\.info|\\.mooo\\.com|\\.dns-dns\\.com|\\.strangled\\.net|\\.adultdns\\.net|\\.craftx\\.biz|\\.ddns01\\.com|\\.dns53\\.biz|\\.dnsapi\\.info|\\.dnsd\\.info|\\.dnsdynamic\\.com|\\.dnsdynamic\\.net|\\.dnsget\\.org|\\.fe100\\.net|\\.flashserv\\.net|\\.ftp21\\.net|\\.http01\\.com|\\.http80\\.info|\\.https443\\.com|\\.imap01\\.com|\\.kadm5\\.com|\\.mysq1\\.net|\\.ns360\\.info|\\.ntdll\\.net|\\.ole32\\.com|\\.proxy8080\\.com|\\.sql01\\.com|\\.ssh01\\.com|\\.ssh22\\.net|\\.tempors\\.com|\\.tftpd\\.net|\\.ttl60\\.com|\\.ttl60\\.org|\\.user32\\.com|\\.voip01\\.com|\\.wow64\\.net|\\.x64\\.me|\\.xns01\\.com|\\.dyndns\\.org|\\.dyndns\\.info|\\.dyndns\\.tv|\\.dyndns-at-home\\.com|\\.dnsomatic\\.com|\\.zapto\\.org|\\.webhop\\.net|\\.25u\\.com|\\.slyip\\.net)"
+    },
+    {
+      "id": "SIGMA-00D0B5AB-1F55-4120-8E83-487C0A7B",
+      "severity": "P2",
+      "title": "Download From Suspicious TLD - Blacklist",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:\\.country|\\.stream|\\.download|\\.racing|\\.online|\\.science|\\.review|\\.party|\\.faith|\\.cricket|\\.space|\\.study|\\.click|\\.trade|\\.accountant)"
+    },
+    {
+      "id": "SIGMA-E09AED7A-09E0-4C9A-90DD-F0D52507",
+      "severity": "P0",
+      "title": "Windows WebDAV User Agent",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:Microsoft-WebDAV-MiniRedir/)"
+    },
+    {
+      "id": "SIGMA-B59C98C6-95E8-4D65-93EE-F594DFB9",
+      "severity": "P1",
+      "title": "F5 BIG-IP iControl Rest API Command Execution - Proxy",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:/mgmt/tm/util/bash)"
+    },
+    {
+      "id": "SIGMA-1712BAFE-BE05-4A0E-89D4-17A3ED15",
+      "severity": "P1",
+      "title": "Potential Hello-World Scraper Botnet Activity",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:Hello-World/1\\.0)"
+    },
+    {
+      "id": "SIGMA-304810ED-8853-437F-9E36-C4975C3D",
+      "severity": "P0",
+      "title": "HackTool - BabyShark Agent Default URL Pattern",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:momyshark\\\\\\?key=)"
+    },
+    {
+      "id": "SIGMA-B923F7D6-AC89-4A50-A71A-89FB846B",
+      "severity": "P0",
+      "title": "HackTool - Empire UserAgent URI Combo",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:Mozilla/5\\.0 \\(Windows NT 6\\.1; WOW64; Trident/7\\.0; rv:11\\.0\\) like Gecko|/admin/get\\.php|/news\\.php|/login/process\\.php)"
+    },
+    {
+      "id": "SIGMA-1A9BB21A-1BB5-42D7-AA05-3219C7C8",
+      "severity": "P1",
+      "title": "PUA - Advanced IP/Port Scanner Update Check",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:/checkupdate\\.php|rmode=|product=)"
+    },
+    {
+      "id": "SIGMA-2B1EE7E4-89B6-4739-B7BB-B811B660",
+      "severity": "P0",
+      "title": "PwnDrp Access",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:/pwndrop/)"
+    },
+    {
+      "id": "SIGMA-5468045B-4FCC-4D1A-973C-C9C9578E",
+      "severity": "P0",
+      "title": "Raw Paste Service Access",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:\\.paste\\.ee/r/|\\.pastebin\\.com/raw/|\\.hastebin\\.com/raw/|\\.ghostbin\\.co/paste/\\*/raw/|pastetext\\.net/|pastebin\\.pl/|paste\\.ee/)"
+    },
+    {
+      "id": "SIGMA-EB6C2004-1CEF-427F-8885-9042974E",
+      "severity": "P2",
+      "title": "Suspicious Network Communication With IPFS",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:(?:(?i)(ipfs\\.io/|ipfs\\.io\\s).+\\..+@.+\\.[a-z]+))"
+    },
+    {
+      "id": "SIGMA-6EC820F2-E963-4801-9127-D8B2DCE4",
+      "severity": "P0",
+      "title": "APT User Agent",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:SJZJ \\(compatible; MSIE 6\\.0; Win32\\)|Mozilla/5\\.0 \\(Windows NT 6\\.; WOW64; rv:20\\.0\\) Gecko/20100101 Firefox/20\\.0|User-Agent: Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Windows NT 6\\.1; Trident/4\\.0; SLCC|Mozilla/4\\.0 \\(compatible; MSIE 7\\.4; Win32;32-bit\\)|webclient|Mozilla/5\\.0 \\(Windows; U; Windows NT 5\\.1; zh-EN; rv:1\\.7\\.12\\) Gecko/200|Mozilla/4\\.0 \\(compatible; MSI 6\\.0;|Mozilla/5\\.0 \\(Windows NT 6\\.3; WOW64; rv:28\\.0\\) Gecko/20100101 Firefox/28\\.0|Mozilla/5\\.0 \\(Windows NT 6\\.2; WOW64; rv:20\\.0\\) Gecko/20100101 Firefox/|Mozilla/5\\.0 \\(Windows NT 6\\.; WOW64; rv:20\\.0\\) Gecko/20100101 Firefox/2|Netscape|Mozilla/5\\.0 \\(Windows; U; Windows NT 5\\.1; zh-EN; rv:1\\.7\\.12\\) Gecko/20100719 Firefox/1\\.0\\.7|Mozilla/5\\.0 \\(Windows; U; Windows NT 5\\.1; en-US; rv:1\\.9\\.2\\.13\\) Firefox/3\\.6\\.13 GTB7\\.1|Mozilla/5\\.0 \\(compatible; MSIE 9\\.0; Windows NT 6\\.1; WOW64; Trident/5\\.0\\)|Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Windows NT 6\\.1; WOW64; Trident/4\\.0; SLCC2; \\.NETCLR 2\\.0\\.50727\\)|Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Windows NT 6\\.0; SV1\\)|Mozilla/4\\.0 \\(compatible; MSIE 11\\.0; Windows NT 6\\.1; SV1\\)|Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Win32\\)|Mozilla v5\\.1 \\(Windows NT 6\\.1; rv:6\\.0\\.1\\) Gecko/20100101 Firefox/6\\.0\\.1|Mozilla/6\\.1 \\(compatible; MSIE 9\\.0; Windows NT 5\\.3; Trident/5\\.0\\)|Mozilla/4\\.0 \\(compatible; MSIE 6\\.0; Windows NT 5\\.1; SV1; \\.NET CLR 1\\.1\\.4322; \\.NET CLR 2\\.0\\.50727; \\.NET CLR 3\\.0\\.04506\\.30; \\.NET CLR 3\\.0\\.04506\\.648; InfoPath\\.1\\)|Mozilla/5\\.0 \\(Windows NT 6\\.1; WOW64\\) WinHttp/1\\.6\\.3\\.8 \\(WinHTTP/5\\.1\\) like Gecko|Mozilla v5\\.1 \\*|MSIE 8\\.0|Mozilla/4\\.0 \\(compatible; MSIE 7\\.0; Windows NT 6\\.1; SLCC2; \\.NET CLR 2\\.0\\.50727; \\.NET CLR 3\\.5\\.30729; \\.NET CLR 3\\.0\\.30729; Media Center PC 6\\.0; \\.NET4\\.0C; \\.NET4\\.0E; InfoPath\\.2\\)|Mozilla/4\\.0 \\(compatible; RMS\\)|Mozilla/4\\.0 \\(compatible; MSIE 6\\.0; DynGate\\)|O/9\\.27 \\(W; U; Z\\)|Mozilla/5\\.0 \\(compatible; MSIE 9\\.0; Windows NT 6\\.0; Trident/5\\.0;  Trident/5\\.0\\*|Mozilla/5\\.0 \\(Windows NT 9; \\*|hots scot|Mozilla/5\\.0 \\(compatible; MSIE 10\\.0; Windows NT\\)|Mozilla/5\\.0 \\(Windows NT 6\\.1; WOW64\\) Chrome/28\\.0\\.1500\\.95 Safari/537\\.36|Mozilla/5\\.0 \\(Windows NT 6\\.2; Win32; rv:47\\.0\\)|Mozilla/4\\.0 \\(compatible; MSIE 6\\.0; Windows NT 5\\.1;SV1;|Mozilla/5\\.0 \\(X11; Linux i686; rv:22\\.0\\) Firefox/22\\.0|Mozilla/5\\.0 Chrome/72\\.0\\.3626\\.109 Safari/537\\.36|Mozilla/5\\.0 \\(Windows NT 10\\.0; Win64; x64; rv:FTS_06\\) Gecko/22\\.36\\.35\\.06 Firefox/2\\.0|Mozilla/5\\.0 \\(Windows NT 10\\.0; Win64; x64\\) AppleWebKit/537\\.36 \\(KHTML, like Gecko\\) Chrome/102\\.0\\.5005\\.63 Safari/537\\.36 Edg/100\\.0\\.1185\\.39|Mozilla/4\\.0 \\(compatible; MSIE 7\\.0; Windows NT 6\\.1; WOW64; Trident/4\\.0; SLCC2; \\.NET CLR 2\\.0\\.50727; \\.NET CLR 3\\.5\\.30729; \\.NET CLR 3\\.0\\.30729; InfoPath\\.3; \\.NET4\\.0C; \\.NET4\\.0E\\)|Mozilla/4\\.0 \\(compatible; MSIE 9\\.0; Windows NT 10\\.0; \\.NET4\\.0C; \\.NET4\\.0E; Tablet PC 2\\.0\\)|Mozilla/5\\.0 \\(Windows NT 10\\.0; Win64; x64\\) AppleWebKit/537\\.36 \\(KHTML, like Gecko\\) Chrome/42\\.0\\.2311\\.135 Safari/537\\.36 Edge/12\\.246001)"
+    },
+    {
+      "id": "SIGMA-D443095B-A221-4957-A2C4-CD1756C9",
+      "severity": "P1",
+      "title": "Suspicious Base64 Encoded User-Agent",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:Q2hyb21l|QXBwbGVXZWJLaX|RGFsdmlr|TW96aWxsY)"
+    },
+    {
+      "id": "SIGMA-8CCD35A2-1C7C-468B-B568-AC6CDF80",
+      "severity": "P0",
+      "title": "Bitsadmin to Uncommon IP Server Address",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:Microsoft BITS/)"
+    },
+    {
+      "id": "SIGMA-FA935401-513B-467B-81F4-F9E77AA0",
+      "severity": "P0",
+      "title": "Crypto Miner User Agent",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:XMRig |ccminer)"
+    },
+    {
+      "id": "SIGMA-FDD1BFB5-F60B-4A35-910E-F36ED3D0",
+      "severity": "P0",
+      "title": "Exploit Framework User Agent",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:Internet Explorer \\*|Mozilla/4\\.0 \\(compatible; MSIE 6\\.0; Windows NT 5\\.1; SV1; InfoPath\\.2\\)|Mozilla/4\\.0 \\(compatible; Metasploit RSPEC\\)|Mozilla/4\\.0 \\(compatible; MSIE 6\\.1; Windows NT\\)|Mozilla/4\\.0 \\(compatible; MSIE 6\\.0; Windows NT 5\\.1\\)|Mozilla/4\\.0 \\(compatible; MSIE 7\\.0; Windows NT 6\\.0\\)|Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Windows NT 6\\.0; Trident/4\\.0\\)|Mozilla/4\\.0 \\(compatible; MSIE 7\\.0; Windows NT 6\\.0; Trident/4\\.0; SIMBAR=\\{7DB0F6DE-8DE7-4841-9084-28FA914B0F2E\\}; SLCC1; \\.N|Mozilla/5\\.0 \\(compatible; Googlebot/2\\.1; \\+http://www\\.google\\.com/bot\\.html\\)|Mozilla/5\\.0 \\(Windows; U; Windows NT 5\\.1; en-US\\) AppleWebKit/525\\.13 \\(KHTML, like Gecko\\) Chrome/4\\.0\\.221\\.6 Safari/525\\.13|Mozilla/5\\.0 \\(compatible; MSIE 9\\.0; Windows NT 6\\.1; WOW64; Trident/5\\.0; MAAU\\)|Mozilla/4\\.0 \\(compatible; SPIPE/1\\.0|Mozilla/5\\.0 \\(Windows NT 6\\.3; rv:39\\.0\\) Gecko/20100101 Firefox/35\\.0|Sametime Community Agent|X-FORWARDED-FOR|DotDotPwn v2\\.1|SIPDROID|Mozilla/5\\.0 \\(Windows NT 10\\.0; Win32; x32; rv:60\\.0\\)|Mozilla/6\\.0 \\(X11; Linux x86_64; rv:24\\.0\\) Gecko/20140205     Firefox/27\\.0 Iceweasel/25\\.3\\.0|\\*wordpress hash grabber\\*|\\*exploit\\*|Mozilla/5\\.0 \\(Windows NT 6\\.1; WOW64\\) AppleWebKit/537\\.36 \\(KHTML, like Gecko\\) Chrome/96\\.0\\.4664\\.110 Safari/537\\.36)"
+    },
+    {
+      "id": "SIGMA-C42A3073-30FB-48AE-8C99-C23ADA84",
+      "severity": "P0",
+      "title": "Hack Tool User Agent",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:\\(hydra\\)| arachni/| BFAC | brutus | cgichk |core-project/1\\.0| crimscanner/|datacha0s|dirbuster|domino hunter|dotdotpwn|FHScan Core|floodgate|get-minimal|gootkit auto-rooter scanner|grendel-scan| inspath |internet ninja|jaascois| zmeu |masscan| metis |morfeus fucking scanner|n-stealth|nsauditor|pmafind|security scan|springenwerk|teh forest lobster|toata dragostea| vega/|voideye|webshag|webvulnscan| whcc/| Havij|absinthe|bsqlbf|mysqloit|pangolin|sql power injector|sqlmap|sqlninja|uil2pn|Mozilla/5\\.0 \\(Windows; U; Windows NT 5\\.1; pt-PT; rv:1\\.9\\.1\\.2\\) Gecko/20090729 Firefox/3\\.5\\.2 \\(\\.NET CLR 3\\.5\\.30729\\))"
+    },
+    {
+      "id": "SIGMA-5C84856B-55A5-45F1-826F-13F37250",
+      "severity": "P0",
+      "title": "Malware User Agent",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:Mozilla/5\\.0 \\(Windows NT 6\\.1; WOW64; rv:53\\.0\\) Gecko/20100101 Chrome /53\\.0|Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Windows NT 5\\.1\\)|Mozilla/4\\.0 \\(compatible; MSIE 7\\.0; Windows NT 5\\.1; Trident/4\\.0\\)|Mozilla/4\\.0 \\(compatible; MSIE 6\\.0; Windows NT 5\\.0; \\.NET CLR  1\\.1\\.4322\\)|HttpBrowser/1\\.0|nsis_inetc \\(mozilla\\)|Wget/1\\.9\\+cvs-stable \\(Red Hat modified\\)|Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Windows NT 6\\.1; Trident/4\\.0; \\.NET CLR 1\\.1\\.4322\\)|\\*zeroup\\*|Mozilla/5\\.0 \\(Windows NT 5\\.1 ; v\\.\\*|\\* adlib/\\*|\\* tiny|\\* BGroom \\*|\\* changhuatong|\\* CholTBAgent|Mozilla/5\\.0 WinInet|RookIE/1\\.0|Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Windows NT 5\\.1; Trident/4\\.0\\)|Mozilla/4\\.0 \\(compatible;MSIE 7\\.0;Windows NT 6\\.0\\)|backdoorbot|Mozilla/5\\.0 \\(Windows; U; Windows NT 5\\.1; en-US; rv:1\\.9\\.2\\.3\\) Gecko/20100401 Firefox/3\\.6\\.1 \\(\\.NET CLR 3\\.5\\.30731\\)|Opera/8\\.81 \\(Windows NT 6\\.0; U; en\\)|Mozilla/5\\.0 \\(Windows; U; Windows NT 5\\.1; en-US; rv:1\\.9\\.2\\.3\\) Gecko/20100401 Firefox/3\\.6\\.1 \\(\\.NET CLR 3\\.5\\.30729\\)|Mozilla/4\\.0 \\(compatible; MSIE 5\\.0; Windows 98\\)|Mozilla/4\\.0 \\(compatible; MSIE 5\\.01; Windows NT 5\\.0\\)|\\*\\(Charon; Inferno\\)|Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Windows NT 5\\.1; Trident/5\\.0\\)|Mozilla/4\\.0 \\(compatible; MSIE 6\\.1; Windows NT\\)|Mozilla/4\\.0\\(compatible; MSIE 6\\.0; Windows NT 5\\.1\\)|Mozilla/5\\.0 \\(Windows NT 10\\.0; Win64; x64\\)|Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Windows NT 10\\.0; Win64; x64\\)|Mozilla/4\\.0 \\(compatible; MSIE 8\\.0; Windows NT 6\\.1; Win64; x64\\)|Mozilla/4\\.0 \\(compatible; MSIE 7\\.0; Windows NT 6\\.2; WOW64; Trident/7\\.0; \\.NET4\\.0C; \\.NET4\\.0E; InfoPath\\.3\\)|Mozilla/5\\.0 \\(Windows NT 6\\.1\\)|AppleWebkit/587\\.38 \\(KHTML, like Gecko\\)|Chrome/91\\.0\\.4472\\.77|Safari/537\\.36|Edge/91\\.0\\.864\\.37|Firefox/89\\.0|Gecko/20100101|\\* pxyscand\\*|\\* mdms|sample|nocase|Moxilla|Win32 \\*|\\*Microsoft Internet Explorer\\*|agent \\*|AutoIt|IczelionDownLoad|Mozilla/4\\.0 \\(compatible; MSIE 9\\.0; Windows NT 10\\.0; \\.NET4\\.0C; \\.NET4\\.0E; Tablet PC 2\\.0\\)|record|mozzzzzzzzzzz|Mozilla/5\\.0 \\(Windows NT 10\\.0; Win64; x64; rv:76\\.0\\) Gecko/20100101 Firefox/76\\.0|Havana/0\\.1|antSword/v2\\.1|rqwrwqrqwrqw|qwrqrwrqwrqwr|rc2\\.0/client|TakeMyPainBack|20112211|901785252112|1235125521512|125122112551|B1D3N_RIM_MY_ASS|AYAYAYAY1337|iMightJustPayMySelfForAFeature|ForAFeature|Ares_ldr_v_\\*|Microsoft Internet Explorer|uploader|License|vb wininet|Client|Lilith-Bot/3\\.0|svc/1\\.0|WSHRAT|ZeroStresser Botnet/1\\.5|Project1sqlite|Project1|DuckTales|Zadanie|GunnaWunnaBlueTips|GeekingToTheMoon|SunShineMoonLight|BunnyRequester|BunnyTasks|BunnyStealer|BunnyLoader_Dropper|BunnyLoader|BunnyShell|SPARK-COMMIT|4B4DB4B3|SouthSide|Mozilla/4\\.0 \\(compatible; MSIE 7\\.0; Windows NT 5\\.1; Tob 1\\.1\\))"
+    },
+    {
+      "id": "SIGMA-C8557060-9221-4448-8794-96320E6F",
+      "severity": "P1",
+      "title": "Windows PowerShell User Agent",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?: WindowsPowerShell/)"
+    },
+    {
+      "id": "SIGMA-2C03648B-E081-41A5-B9FB-7D854A91",
+      "severity": "P1",
+      "title": "Rclone Activity via Proxy",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:rclone/v)"
+    },
+    {
+      "id": "SIGMA-7195A772-4B3F-43A4-A210-6A003D65",
+      "severity": "P0",
+      "title": "Suspicious User Agent",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:Mozilla/3\\.0 \\* Acrobat \\*|# Adobe product traffic, example: Mozilla/3\\.0 \\(compatible; Adobe Synchronizer 10\\.12\\.20000\\)|\\.acrobat\\.com|\\.adobe\\.com|\\.adobe\\.io|Mozilla/3\\.0 |Mozilla/2\\.0 |Mozilla/1\\.0 |Mozilla | Mozilla/|Mozila/|Mozilla/4\\.0 \\(compatible; MSIE 6\\.0; MS Web Services Client Protocol| \\(compatible;MSIE |\\.0;Windows NT |loader|CertUtil URL Agent|Mozilla/5\\.0 \\(Windows NT 10\\.0; Win64; x64; rv:60\\.0\\)|Mozilla/5\\.0 \\(Windows NT 6\\.3; WOW64; rv:28\\.0\\) Gecko/20100101 Firefox/28\\.0|Erbium-UA-4ce7c27cb4be9d32e333bf032c88235a)"
+    },
+    {
+      "id": "SIGMA-85254A62-22BE-4239-B79C-2EC17E56",
+      "severity": "P1",
+      "title": "F5 BIG-IP iControl Rest API Command Execution - Webserver",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:/mgmt/tm/util/bash)"
+    },
+    {
+      "id": "SIGMA-7CB02516-6D95-4FFC-8EEE-162075E1",
+      "severity": "P1",
+      "title": "Successful IIS Shortname Fuzzing Scan",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:a\\.aspx|OPTIONS)"
+    },
+    {
+      "id": "SIGMA-583AA0A2-30B1-4D62-8BF3-AB73689E",
+      "severity": "P0",
+      "title": "Java Payload Strings",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:%24%7B%28%23a%3D%40|\\$\\{\\(#a=@|%24%7B%40java|\\$\\{@java|u0022java|%2F%24%7B%23|new\\+java\\.|getRuntime\\(\\)\\.exec\\(|getRuntime%28%29\\.exec%28)"
+    },
+    {
+      "id": "SIGMA-412D55BC-7737-4D25-9542-5B396867",
+      "severity": "P0",
+      "title": "JNDIExploit Pattern",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:/Basic/Command/Base64/|/Basic/ReverseShell/|/Basic/TomcatMemshell|/Basic/JettyMemshell|/Basic/WeblogicMemshell|/Basic/JBossMemshell|/Basic/WebsphereMemshell|/Basic/SpringMemshell|/Deserialization/URLDNS/|/Deserialization/CommonsCollections1/Dnslog/|/Deserialization/CommonsCollections2/Command/Base64/|/Deserialization/CommonsBeanutils1/ReverseShell/|/Deserialization/Jre8u20/TomcatMemshell|/TomcatBypass/Dnslog/|/TomcatBypass/Command/|/TomcatBypass/ReverseShell/|/TomcatBypass/TomcatMemshell|/TomcatBypass/SpringMemshell|/GroovyBypass/Command/|/WebsphereBypass/Upload/)"
+    },
+    {
+      "id": "SIGMA-7745C2EA-24A5-4290-B680-04359CB8",
+      "severity": "P1",
+      "title": "Path Traversal Exploitation Attempts",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:\\.\\./\\.\\./\\.\\./\\.\\./\\.\\./lib/password|\\.\\./\\.\\./\\.\\./\\.\\./windows/|\\.\\./\\.\\./\\.\\./etc/|\\.\\.%252f\\.\\.%252f\\.\\.%252fetc%252f|\\.\\.%c0%af\\.\\.%c0%af\\.\\.%c0%afetc%c0%af|%252e%252e%252fetc%252f)"
+    },
+    {
+      "id": "SIGMA-19AA4F58-94CA-45FF-BC34-92E533C0",
+      "severity": "P1",
+      "title": "Suspicious User-Agents Related To Recon Tools",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:commix/|feroxbuster/|Fuzz Faster U Fool|GIS - AppSec Team - Project Vision|gobuster/|Nikto/|Nmap Scripting Engine|Recon-ng/v|sqlmap/|WhatWeb/|Wfuzz/|WPScan v|zgrab/)"
+    },
+    {
+      "id": "SIGMA-9F6A34B4-2688-4EB7-A7F5-E39FEF57",
+      "severity": "P0",
+      "title": "Suspicious Windows Strings In URI",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:=C:/Users|=C:/Program%20Files|=C:/Windows|=C%3A%5CUsers|=C%3A%5CProgram%20Files|=C%3A%5CWindows)"
+    },
+    {
+      "id": "SIGMA-2EA44A60-CFDA-11EA-87D0-0242AC13",
+      "severity": "P0",
+      "title": "Webshell ReGeorg Detection Via Web Logs",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:cmd=read|connect\u0026target|cmd=connect|cmd=disconnect|cmd=forward)"
+    },
+    {
+      "id": "SIGMA-7FF9DB12-1B94-4A79-BA68-A2402C5D",
+      "severity": "P0",
+      "title": "Windows Webshell Strings",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:=whoami|=net%20user|=net\\+user|=net%2Buser|=cmd%20/c%|=cmd\\+/c\\+|=cmd%2B/c%|=cmd%20/r%|=cmd\\+/r\\+|=cmd%2B/r%|=cmd%20/k%|=cmd\\+/k\\+|=cmd%2B/k%|=powershell%|=powershell\\+|=tasklist%|=tasklist\\+|=wmic%|=wmic\\+|=python%|=python\\+|=python3%|=python3\\+|=ipconfig|=wget%|=wget\\+|=curl%|=curl\\+|=certutil|=copy%20%5C%5C|=dsquery%|=dsquery\\+|=nltest%|=nltest\\+)"
+    }
+  ],
+  "attacker_ips": null,
+  "planted_keys": null,
+  "leaked_internal_keys": null,
+  "canary_keys": null,
+  "tier0_accounts": null,
+  "sensitive_domains": null,
+  "campaign_patterns": null,
+  "rogue_users": null,
+  "allowlist_ips": null,
+  "allowlist_cidrs": null
+}
