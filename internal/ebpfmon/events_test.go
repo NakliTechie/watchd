@@ -86,9 +86,9 @@ func TestDispatchExecAndConnectEvents(t *testing.T) {
 	if err := DispatchRecord(hm, encodeConnectRecord(904, 0, "sshd-session", "198.51.100.44", 443), now); err != nil {
 		t.Fatal(err)
 	}
-	// 5. Three outbound ssh SYN connects to internal hosts on port 22 (HOST-17)
-	for i, ip := range []string{"10.0.1.10", "10.0.1.11", "10.0.1.12"} {
-		if err := DispatchRecord(hm, encodeConnectRecord(uint32(910+i), 0, "ssh", ip, 22), now); err != nil {
+	// 5. Three outbound ssh SYN connects from the same PID to internal hosts on port 22 (HOST-17)
+	for _, ip := range []string{"10.0.1.10", "10.0.1.11", "10.0.1.12"} {
+		if err := DispatchRecord(hm, encodeConnectRecord(910, 0, "ssh", ip, 22), now); err != nil {
 			t.Fatal(err)
 		}
 	}

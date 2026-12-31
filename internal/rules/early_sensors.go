@@ -103,7 +103,14 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 		return
 	}
 
-	e.evalCustomRegexes("nginx_access", line)
+	eventTime := e.parseEventTime("nginx_access", line)
+	hadPriorTactic := e.hasPriorTacticAt(ip, eventTime)
+	var tacticsThisReq []string
+	addReqTactic := func(t string) {
+		tacticsThisReq = append(tacticsThisReq, t)
+	}
+
+	e.evalCustomRegexesWithFields("nginx_access", line, ua)
 
 	// Parse clean URL path (without query) for safe alerting and path-only checks.
 	cleanPath := rawPath
@@ -173,48 +180,32 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|sqli|" + cleanPath,
 			Meta:     baseMeta(),
 		})
-		e.recordTactic(ip, "sqli", time.Now().UTC())
+		addReqTactic("sqli")
 	}
 
-	// High-volume failed auth attempts against a single user_id (dedicated 5m window)
+	// High-volume failed auth attempts against a single user_id (dedicated 5m bounded bucket window)
 	if rawQuery != "" && (status == "401" || status == "403" || status == "429") {
 		if um := reUserIDParam.FindStringSubmatch(decodedPath); um != nil {
 			uid := strings.ToLower(um[1])
-			e.mu.Lock()
-			now := time.Now().UTC()
-			if len(e.nginxUserFails) < e.maxMapSize || e.nginxUserFails[uid] != nil {
-				times := append(e.nginxUserFails[uid], now)
-				cutoff := now.Add(-5 * time.Minute)
-				kept := times[:0]
-				for _, t := range times {
-					if t.After(cutoff) {
-						kept = append(kept, t)
-					}
-				}
-				e.nginxUserFails[uid] = kept
-				count := len(kept)
-				e.mu.Unlock()
-				thresh := e.cfg.Thresholds.SSHAuthFailsPer5m
-				if thresh <= 0 {
-					thresh = 15
-				}
-				if count >= thresh {
-					bfMeta := baseMeta()
-					bfMeta["user_id"] = alert.MaskSecret(uid)
-					e.disp.Emit(alert.Event{
-						RuleID:   "NGINX-USER-BRUTEFORCE",
-						Severity: "P0",
-						Title:    fmt.Sprintf("High-volume brute-force burst (%d failed attempts in 5m) against single user_id on %s", count, cleanPath),
-						Details:  fmt.Sprintf("source=nginx_access ip=%s user_id_hash=%s status=%s", ip, alert.MaskSecret(uid), status),
-						DedupKey: "uid-bf|" + uid,
-						Meta:     bfMeta,
-					})
-				}
-			} else {
-				e.mu.Unlock()
+			count := e.trackRateSlice(e.nginxUserFails, uid, 5*time.Minute, eventTime)
+			thresh := e.cfg.Thresholds.SSHAuthFailsPer5m
+			if thresh <= 0 {
+				thresh = 15
+			}
+			if count >= thresh {
+				bfMeta := baseMeta()
+				bfMeta["user_id"] = alert.MaskSecret(uid)
+				e.disp.Emit(alert.Event{
+					RuleID:   "NGINX-USER-BRUTEFORCE",
+					Severity: "P0",
+					Title:    fmt.Sprintf("High-volume brute-force burst (%d failed attempts in 5m) against single user_id on %s", count, cleanPath),
+					Details:  fmt.Sprintf("source=nginx_access ip=%s user_id_hash=%s status=%s", ip, alert.MaskSecret(uid), status),
+					DedupKey: "uid-bf|" + uid,
+					Meta:     bfMeta,
+				})
 			}
 		}
-		e.recordAuthFailureRhythm(ip, "nginx_access", time.Now().UTC())
+		e.recordAuthFailureRhythm(ip, "nginx_access", eventTime)
 	}
 
 	if strings.IndexByte(decodedPathOnly, '.') >= 0 && reAIConfigProbe.MatchString(decodedPathOnly) {
@@ -232,7 +223,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|aiconf|" + cleanPath + "|" + status,
 			Meta:     baseMeta(),
 		})
-		e.recordTactic(ip, "ai_config_probe", time.Now().UTC())
+		addReqTactic("ai_config_probe")
 	}
 
 	// Offensive framework reconnaissance URI / header marker probe
@@ -245,7 +236,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|aofprobe|" + cleanPath,
 			Meta:     baseMeta(),
 		})
-		e.recordTactic(ip, "aof_probe", time.Now().UTC())
+		addReqTactic("aof_probe")
 	}
 
 	// Container registry write/upload probe (POST/PUT/PATCH /v2/*/blobs/uploads or /manifests)
@@ -258,7 +249,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|regwrite|" + cleanPath,
 			Meta:     baseMeta(),
 		})
-		e.recordTactic(ip, "registry_write", time.Now().UTC())
+		addReqTactic("registry_write")
 	}
 
 	// Fast-path pre-filter: only run web-exploit regex when path/query contains '.', '{', or '$'
@@ -275,41 +266,25 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|webexp|" + cleanPath + "|" + status,
 			Meta:     baseMeta(),
 		})
-		e.recordTactic(ip, "web_exploit", time.Now().UTC())
+		addReqTactic("web_exploit")
 	}
 
-	// Per-IP 4xx/5xx burst detector (catches browser-UA fuzzers; zero work on 2xx/3xx)
+	// Per-IP 4xx/5xx burst detector (bounded 1m time-bucket counter; zero work on 2xx/3xx)
 	if len(status) == 3 && (status[0] == '4' || status[0] == '5') {
-		e.mu.Lock()
-		now := time.Now().UTC()
-		if len(e.nginx4xxTimes) < e.maxMapSize || e.nginx4xxTimes[ip] != nil {
-			times := append(e.nginx4xxTimes[ip], now)
-			cutoff := now.Add(-1 * time.Minute)
-			kept := times[:0]
-			for _, t := range times {
-				if t.After(cutoff) {
-					kept = append(kept, t)
-				}
-			}
-			e.nginx4xxTimes[ip] = kept
-			count := len(kept)
-			e.mu.Unlock()
-			thresh := e.cfg.Thresholds.Nginx4xxBurstPerMin
-			if thresh <= 0 {
-				thresh = 30
-			}
-			if count >= thresh {
-				e.disp.Emit(alert.Event{
-					RuleID:   "NGINX-4XX-BURST",
-					Severity: "P1",
-					Title:    fmt.Sprintf("High-rate HTTP 4xx/5xx scan burst (%d/min) from %s", count, ip),
-					Details:  fmt.Sprintf("source=nginx_access ip=%s latest_path=%s status=%s", ip, cleanPath, status),
-					DedupKey: "4xx|" + ip,
-					Meta:     baseMeta(),
-				})
-			}
-		} else {
-			e.mu.Unlock()
+		count := e.trackRateSlice(e.nginx4xxTimes, ip, 1*time.Minute, eventTime)
+		thresh := e.cfg.Thresholds.Nginx4xxBurstPerMin
+		if thresh <= 0 {
+			thresh = 30
+		}
+		if count >= thresh {
+			e.disp.Emit(alert.Event{
+				RuleID:   "NGINX-4XX-BURST",
+				Severity: "P1",
+				Title:    fmt.Sprintf("High-rate HTTP 4xx/5xx scan burst (%d/min) from %s", count, ip),
+				Details:  fmt.Sprintf("source=nginx_access ip=%s latest_path=%s status=%s", ip, cleanPath, status),
+				DedupKey: "4xx|" + ip,
+				Meta:     baseMeta(),
+			})
 		}
 	}
 
@@ -322,10 +297,10 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|ua",
 			Meta:     baseMeta(),
 		})
-		e.recordTactic(ip, "scanner_ua", time.Now().UTC())
-	} else if ua != "" && reAIReaderUA.MatchString(ua) && (reForgottenPath.MatchString(decodedPathOnly) || e.hasPriorTactic(ip)) {
+		addReqTactic("scanner_ua")
+	} else if ua != "" && reAIReaderUA.MatchString(ua) && (reForgottenPath.MatchString(decodedPathOnly) || hadPriorTactic) {
 		sev := "P1"
-		if e.hasPriorTactic(ip) {
+		if hadPriorTactic {
 			sev = "P0"
 		}
 		e.disp.Emit(alert.Event{
@@ -336,7 +311,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|aireader|" + cleanPath,
 			Meta:     baseMeta(),
 		})
-		e.recordTactic(ip, "ai_reader", time.Now().UTC())
+		addReqTactic("ai_reader")
 	} else if (status == "401" || status == "403" || status == "404" || status == "500") && reForgottenPath.MatchString(decodedPathOnly) {
 		e.disp.Emit(alert.Event{
 			RuleID:   "NGINX-ZOMBIE-PROBE",
@@ -346,52 +321,82 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 			DedupKey: ip + "|zombie|" + cleanPath,
 			Meta:     baseMeta(),
 		})
-		e.recordTactic(ip, "zombie_probe", time.Now().UTC())
+		addReqTactic("zombie_probe")
+	}
+
+	if len(tacticsThisReq) > 0 {
+		e.recordTacticsObservation(ip, tacticsThisReq, eventTime)
 	}
 }
 
-// recordTactic tracks distinct attack tactic families per IP over a 15-minute sliding window.
-// When >= 3 distinct tactics fire on the same source IP, it escalates to P0 CORR-MULTI-TACTIC.
+// recordTactic tracks a single independent tactic observation for ip over a 15-minute sliding window.
 func (e *Engine) recordTactic(ip, tactic string, now time.Time) {
 	if ip == "" || tactic == "" {
 		return
 	}
+	e.recordTacticsObservation(ip, []string{tactic}, now)
+}
+
+// recordTacticsObservation commits all tactics matched by a single request under one observation ID.
+// Multi-tactic escalation (CORR-MULTI-TACTIC) requires >= 3 distinct tactics across >= 3 independent
+// observations so a single request matching overlapping signatures cannot self-escalate.
+func (e *Engine) recordTacticsObservation(ip string, tactics []string, now time.Time) {
+	if ip == "" || len(tactics) == 0 {
+		return
+	}
+	obsID := e.nextObsID.Add(1)
+	cutoff := now.Add(-15 * time.Minute)
+
 	e.mu.Lock()
 	ws := e.ipTactics[ip]
 	if ws == nil {
 		if len(e.ipTactics) >= e.maxMapSize {
-			e.mu.Unlock()
-			return
+			pruneOuterMap(e.ipTactics, cutoff)
+			if len(e.ipTactics) >= e.maxMapSize {
+				e.admissionRejections.Add(1)
+				e.mu.Unlock()
+				return
+			}
 		}
 		ws = newWindowSet()
 		e.ipTactics[ip] = ws
 	}
-	ws.prune(now.Add(-15 * time.Minute))
-	ws.touch(tactic, now)
-	count := len(ws.entries)
-	var tactics []string
-	if count >= 3 {
-		tactics = make([]string, 0, count)
-		for k := range ws.entries {
-			tactics = append(tactics, k)
+	ws.prune(cutoff)
+	for _, t := range tactics {
+		if t != "" {
+			ws.touchObs(t, now, obsID)
 		}
-		sort.Strings(tactics)
+	}
+	count := len(ws.entries)
+	distinctObs := make(map[uint64]bool, count)
+	var tacticNames []string
+	if count >= 3 {
+		tacticNames = make([]string, 0, count)
+		for k, node := range ws.entries {
+			tacticNames = append(tacticNames, k)
+			distinctObs[node.obsID] = true
+		}
+		sort.Strings(tacticNames)
 	}
 	e.mu.Unlock()
 
-	if count >= 3 {
+	if count >= 3 && len(distinctObs) >= 3 {
 		e.disp.Emit(alert.Event{
 			RuleID:   "CORR-MULTI-TACTIC",
 			Severity: "P0",
 			Title:    fmt.Sprintf("Multi-tactic attack sequence (%d distinct tactics in 15m) from %s", count, ip),
-			Details:  fmt.Sprintf("ip=%s tactics=%s", ip, strings.Join(tactics, ",")),
+			Details:  fmt.Sprintf("ip=%s tactics=%s observations=%d", ip, strings.Join(tacticNames, ","), len(distinctObs)),
 			DedupKey: "corr-multi|" + ip,
-			Meta:     map[string]string{"ip": ip, "tactics": strings.Join(tactics, ",")},
+			Meta:     map[string]string{"ip": ip, "tactics": strings.Join(tacticNames, ",")},
 		})
 	}
 }
 
 func (e *Engine) hasPriorTactic(ip string) bool {
+	return e.hasPriorTacticAt(ip, e.now().UTC())
+}
+
+func (e *Engine) hasPriorTacticAt(ip string, now time.Time) bool {
 	if ip == "" {
 		return false
 	}
@@ -401,8 +406,12 @@ func (e *Engine) hasPriorTactic(ip string) bool {
 	if ws == nil {
 		return false
 	}
-	ws.prune(time.Now().UTC().Add(-15 * time.Minute))
-	return len(ws.entries) > 0
+	ws.prune(now.Add(-15 * time.Minute))
+	if len(ws.entries) == 0 {
+		delete(e.ipTactics, ip)
+		return false
+	}
+	return true
 }
 
 // recordAuthFailureRhythm detects low-jitter, fixed-rhythm password sprays (>= 6 auth failures
@@ -411,13 +420,17 @@ func (e *Engine) recordAuthFailureRhythm(ip, source string, now time.Time) {
 	if ip == "" {
 		return
 	}
+	cutoff := now.Add(-10 * time.Minute)
 	e.mu.Lock()
 	if len(e.rhythmFails) >= e.maxMapSize && e.rhythmFails[ip] == nil {
-		e.mu.Unlock()
-		return
+		pruneTimeSlices(e.rhythmFails, cutoff)
+		if len(e.rhythmFails) >= e.maxMapSize {
+			e.admissionRejections.Add(1)
+			e.mu.Unlock()
+			return
+		}
 	}
 	times := append(e.rhythmFails[ip], now)
-	cutoff := now.Add(-10 * time.Minute)
 	kept := times[:0]
 	for _, t := range times {
 		if !t.Before(cutoff) {
@@ -426,6 +439,11 @@ func (e *Engine) recordAuthFailureRhythm(ip, source string, now time.Time) {
 	}
 	if len(kept) > 32 {
 		kept = kept[len(kept)-32:]
+	}
+	if len(kept) == 0 {
+		delete(e.rhythmFails, ip)
+		e.mu.Unlock()
+		return
 	}
 	e.rhythmFails[ip] = kept
 	var snapshot []time.Time

@@ -23,61 +23,131 @@ var (
 
 // GatewayHit reports one suspicious LLM-gateway request without printing prompt content.
 type GatewayHit struct {
-	Line     int               `json:"line"`
-	Level    string            `json:"level"` // high | medium
-	Signals  []string          `json:"signals"`
-	Identity map[string]string `json:"identity"`
+	Line           int               `json:"line"`
+	Level          string            `json:"level"` // high | medium
+	Signals        []string          `json:"signals"`
+	Identity       map[string]string `json:"identity"`
+	ClientIdentity map[string]string `json:"client_identity,omitempty"`
 }
 
 // LLMGatewayReport summarizes a privacy-preserving scan of LLM gateway JSONL logs.
 type LLMGatewayReport struct {
 	LinesRead    int          `json:"lines_read"`
 	InvalidLines int          `json:"invalid_lines"`
+	ScanError    string       `json:"scan_error,omitempty"`
 	Hits         []GatewayHit `json:"hits"`
 }
 
-func collectToolNames(v any, out map[string]bool) {
-	switch t := v.(type) {
-	case map[string]any:
-		if name, ok := t["name"].(string); ok && name != "" {
-			if idx := strings.LastIndex(name, "__"); idx >= 0 {
-				name = name[idx+2:]
-			}
-			out[name] = true
+func normalizeToolName(name string) string {
+	if idx := strings.LastIndex(name, "__"); idx >= 0 {
+		name = name[idx+2:]
+	}
+	return strings.TrimSpace(name)
+}
+
+func collectToolFromItem(item any, out map[string]bool) {
+	m, ok := item.(map[string]any)
+	if !ok {
+		return
+	}
+	// OpenAI tool schema: {"type":"function","function":{"name":"..."}}
+	if fn, ok := m["function"].(map[string]any); ok {
+		if name, ok := fn["name"].(string); ok && name != "" {
+			out[normalizeToolName(name)] = true
 		}
-		for _, val := range t {
-			collectToolNames(val, out)
-		}
-	case []any:
-		for _, elem := range t {
-			collectToolNames(elem, out)
-		}
+	}
+	// Anthropic/LiteLLM/legacy function schema: {"name":"..."} inside tools/functions/tool_calls
+	if name, ok := m["name"].(string); ok && name != "" {
+		out[normalizeToolName(name)] = true
 	}
 }
 
-func extractGatewayIdentity(d map[string]any) map[string]string {
-	out := make(map[string]string)
-	sources := []map[string]any{d}
-	if m, ok := d["metadata"].(map[string]any); ok {
-		sources = append(sources, m)
+// collectScopedToolNames extracts tool/function names ONLY from recognized LLM gateway tool
+// declaration and invocation fields (tools, functions, tool_calls, function_call, messages, choices),
+// preventing unrelated JSON objects with a "name" field from causing false positives.
+func collectScopedToolNames(obj map[string]any, out map[string]bool) {
+	if obj == nil {
+		return
 	}
-	if r, ok := d["request"].(map[string]any); ok {
-		sources = append(sources, r)
+	for _, listKey := range []string{"tools", "functions", "tool_calls"} {
+		if list, ok := obj[listKey].([]any); ok {
+			for _, item := range list {
+				collectToolFromItem(item, out)
+			}
+		}
 	}
-	for _, src := range sources {
+	if fc, ok := obj["function_call"].(map[string]any); ok {
+		collectToolFromItem(fc, out)
+	}
+	if msgs, ok := obj["messages"].([]any); ok {
+		for _, m := range msgs {
+			if mm, ok := m.(map[string]any); ok {
+				if tcs, ok := mm["tool_calls"].([]any); ok {
+					for _, tc := range tcs {
+						collectToolFromItem(tc, out)
+					}
+				}
+				if fc, ok := mm["function_call"].(map[string]any); ok {
+					collectToolFromItem(fc, out)
+				}
+			}
+		}
+	}
+	if choices, ok := obj["choices"].([]any); ok {
+		for _, ch := range choices {
+			if cm, ok := ch.(map[string]any); ok {
+				if msg, ok := cm["message"].(map[string]any); ok {
+					if tcs, ok := msg["tool_calls"].([]any); ok {
+						for _, tc := range tcs {
+							collectToolFromItem(tc, out)
+						}
+					}
+				}
+			}
+		}
+	}
+	if req, ok := obj["request"].(map[string]any); ok {
+		collectScopedToolNames(req, out)
+	}
+	if resp, ok := obj["response"].(map[string]any); ok {
+		collectScopedToolNames(resp, out)
+	}
+}
+
+// extractGatewayIdentity separates authenticated top-level/metadata gateway identity from
+// client-supplied `request` fields so request payloads can never overwrite authenticated identity.
+func extractGatewayIdentity(d map[string]any) (authID map[string]string, clientID map[string]string) {
+	authID = make(map[string]string)
+	copyFields := func(src map[string]any, dst map[string]string, overwrite bool) {
 		for _, k := range gatewayIdentityKeys {
+			if !overwrite {
+				if _, exists := dst[k]; exists {
+					continue
+				}
+			}
 			if val, ok := src[k]; ok && val != nil {
 				s := strings.TrimSpace(toString(val))
 				if s != "" {
 					if len(s) > 80 {
 						s = s[:80]
 					}
-					out[k] = s
+					dst[k] = s
 				}
 			}
 		}
 	}
-	return out
+	copyFields(d, authID, true)
+	if m, ok := d["metadata"].(map[string]any); ok {
+		copyFields(m, authID, false)
+	}
+	if r, ok := d["request"].(map[string]any); ok {
+		clientID = make(map[string]string)
+		copyFields(r, clientID, true)
+		if len(clientID) == 0 {
+			clientID = nil
+		}
+	}
+	return authID, clientID
 }
 
 func toString(v any) string {
@@ -109,7 +179,7 @@ func HuntLLMGateway(r io.Reader) LLMGatewayReport {
 			continue
 		}
 		names := make(map[string]bool)
-		collectToolNames(obj, names)
+		collectScopedToolNames(obj, names)
 		var matchedTools []string
 		for n := range names {
 			if agenticToolNames[n] {
@@ -136,13 +206,18 @@ func HuntLLMGateway(r io.Reader) LLMGatewayReport {
 			signals = append(signals, matchedTools[0]+" + agentic marker")
 		}
 		if level != "" {
+			authID, clientID := extractGatewayIdentity(obj)
 			rep.Hits = append(rep.Hits, GatewayHit{
-				Line:     lineNo,
-				Level:    level,
-				Signals:  signals,
-				Identity: extractGatewayIdentity(obj),
+				Line:           lineNo,
+				Level:          level,
+				Signals:        signals,
+				Identity:       authID,
+				ClientIdentity: clientID,
 			})
 		}
+	}
+	if err := sc.Err(); err != nil {
+		rep.ScanError = err.Error()
 	}
 	return rep
 }

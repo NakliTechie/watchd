@@ -35,13 +35,15 @@ var (
 type windowNode struct {
 	key        string
 	ts         time.Time
+	obsID      uint64
 	prev, next *windowNode
 }
 
 type windowSet struct {
-	entries map[string]*windowNode
-	head    *windowNode // oldest
-	tail    *windowNode // newest
+	entries  map[string]*windowNode
+	head     *windowNode // oldest
+	tail     *windowNode // newest
+	lastSeen time.Time
 }
 
 func newWindowSet() *windowSet {
@@ -83,19 +85,114 @@ func (w *windowSet) prune(cutoff time.Time) {
 }
 
 func (w *windowSet) touch(key string, now time.Time) {
+	w.touchObs(key, now, 0)
+}
+
+func (w *windowSet) touchObs(key string, now time.Time, obsID uint64) {
+	if now.After(w.lastSeen) {
+		w.lastSeen = now
+	}
 	if n, exists := w.entries[key]; exists {
 		n.ts = now
+		if obsID != 0 {
+			n.obsID = obsID
+		}
 		if n != w.tail {
 			w.unlink(n)
 			w.pushTail(n)
 		}
 		return
 	}
-	if len(w.entries) < 2000 {
-		n := &windowNode{key: key, ts: now}
-		w.entries[key] = n
-		w.pushTail(n)
+	if len(w.entries) >= 2000 && w.head != nil {
+		oldest := w.head
+		w.unlink(oldest)
+		delete(w.entries, oldest.key)
 	}
+	n := &windowNode{key: key, ts: now, obsID: obsID}
+	w.entries[key] = n
+	w.pushTail(n)
+}
+
+// rateWindow tracks event counts over a fixed-duration sliding window using 1-second circular
+// buckets. Memory is strictly O(windowSec) per identity and never saturates at 2,000 events.
+type rateWindow struct {
+	windowSec int
+	buckets   []int
+	lastSec   int64
+	lastSeen  time.Time
+	total     int
+}
+
+func newRateWindow(win time.Duration) *rateWindow {
+	secs := int(win.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	return &rateWindow{
+		windowSec: secs,
+		buckets:   make([]int, secs),
+	}
+}
+
+func (r *rateWindow) advance(sec int64) {
+	if r.lastSec == 0 {
+		r.lastSec = sec
+		return
+	}
+	delta := sec - r.lastSec
+	if delta <= 0 {
+		return
+	}
+	if delta >= int64(r.windowSec) {
+		for i := range r.buckets {
+			r.buckets[i] = 0
+		}
+		r.total = 0
+		r.lastSec = sec
+		return
+	}
+	for step := int64(1); step <= delta; step++ {
+		idx := int((r.lastSec + step) % int64(r.windowSec))
+		if idx < 0 {
+			idx += r.windowSec
+		}
+		r.total -= r.buckets[idx]
+		r.buckets[idx] = 0
+	}
+	r.lastSec = sec
+}
+
+func (r *rateWindow) add(now time.Time) int {
+	sec := now.Unix()
+	if now.After(r.lastSeen) {
+		r.lastSeen = now
+	}
+	if r.lastSec == 0 {
+		r.lastSec = sec
+	}
+	if sec >= r.lastSec {
+		r.advance(sec)
+	} else if r.lastSec-sec >= int64(r.windowSec) {
+		return r.total
+	}
+	idx := int(sec % int64(r.windowSec))
+	if idx < 0 {
+		idx += r.windowSec
+	}
+	r.buckets[idx]++
+	r.total++
+	return r.total
+}
+
+func (r *rateWindow) prune(now time.Time) int {
+	if r.lastSec == 0 {
+		return 0
+	}
+	sec := now.Unix()
+	if sec > r.lastSec {
+		r.advance(sec)
+	}
+	return r.total
 }
 
 type Engine struct {
@@ -117,30 +214,36 @@ type Engine struct {
 	forgedSet        map[string]bool
 	maxMapSize       int
 
-	bundleMu     sync.Mutex
-	localBundle  *CompiledBundle
-	remoteBundle *CompiledBundle
-	bundle       atomic.Pointer[CompiledBundle]
-	linesScanned atomic.Int64
+	bundleMu            sync.Mutex
+	localBundle         *CompiledBundle
+	remoteBundle        *CompiledBundle
+	bundle              atomic.Pointer[CompiledBundle]
+	iocReloadHook       func()
+	remoteLoadOK        atomic.Bool
+	remoteLastErr       string
+	linesScanned        atomic.Int64
+	admissionRejections atomic.Int64
+	nextObsID           atomic.Uint64
+	nowFunc             func() time.Time
 
 	mu             sync.Mutex
-	slash24Seen    map[string]*windowSet // prefix -> ip -> ts
-	ipBindAccts    map[string]*windowSet // ip -> acct -> ts
-	sprayAccts     map[string]*windowSet // ip -> cid -> ts
-	mailSendAccts  map[string]*windowSet // ip -> cid -> ts
-	logOffsets     map[string]*windowSet // ip/key -> offset -> ts (5m)
-	logRate        map[string][]time.Time
-	smtpAccts      map[string]*windowSet // ip -> cid -> ts
-	smtpAuthFails  map[string][]time.Time
-	smtpAuthUsers  map[string]*windowSet // ip -> user -> ts (1h)
-	sshAuthFails   map[string][]time.Time
-	twoFAAccts     map[string]*windowSet // ip -> cid -> ts
-	keyNameAccts   map[string]*windowSet // keyname -> cid -> ts
-	keyUpdTimes    map[string][]time.Time
-	nginxUserFails map[string][]time.Time // user_id -> timestamps (5m)
-	nginx4xxTimes  map[string][]time.Time // ip -> 4xx/5xx timestamps (1m)
+	slash24Seen    map[string]*windowSet  // prefix -> ip -> ts
+	ipBindAccts    map[string]*windowSet  // ip -> acct -> ts
+	sprayAccts     map[string]*windowSet  // ip -> cid -> ts
+	mailSendAccts  map[string]*windowSet  // ip -> cid -> ts
+	logOffsets     map[string]*windowSet  // ip/key -> offset -> ts (5m)
+	logRate        map[string]*rateWindow // ip/key -> 1m bucketed rate
+	smtpAccts      map[string]*windowSet  // ip -> cid -> ts
+	smtpAuthFails  map[string]*rateWindow // ip -> 5m bucketed rate
+	smtpAuthUsers  map[string]*windowSet  // ip -> user -> ts (1h)
+	sshAuthFails   map[string]*rateWindow // ip -> 5m bucketed rate
+	twoFAAccts     map[string]*windowSet  // ip -> cid -> ts
+	keyNameAccts   map[string]*windowSet  // keyname -> cid -> ts
+	keyUpdTimes    map[string]*rateWindow // cid -> 1m bucketed rate
+	nginxUserFails map[string]*rateWindow // user_id -> 5m bucketed rate
+	nginx4xxTimes  map[string]*rateWindow // ip -> 1m bucketed rate
 	ipTactics      map[string]*windowSet  // ip -> distinct tactic families (15m)
-	rhythmFails    map[string][]time.Time // ip -> auth-failure timestamps (10m)
+	rhythmFails    map[string][]time.Time // ip -> auth-failure timestamps (10m, capped to 32)
 }
 
 func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
@@ -164,21 +267,22 @@ func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
 		maxMapSize:     maxCap,
 		localBundle:    EmptyBundle(),
 		remoteBundle:   EmptyBundle(),
+		nowFunc:        time.Now,
 		slash24Seen:    make(map[string]*windowSet),
 		ipBindAccts:    make(map[string]*windowSet),
 		sprayAccts:     make(map[string]*windowSet),
 		mailSendAccts:  make(map[string]*windowSet),
 		logOffsets:     make(map[string]*windowSet),
-		logRate:        make(map[string][]time.Time),
+		logRate:        make(map[string]*rateWindow),
 		smtpAccts:      make(map[string]*windowSet),
-		smtpAuthFails:  make(map[string][]time.Time),
+		smtpAuthFails:  make(map[string]*rateWindow),
 		smtpAuthUsers:  make(map[string]*windowSet),
-		sshAuthFails:   make(map[string][]time.Time),
+		sshAuthFails:   make(map[string]*rateWindow),
 		twoFAAccts:     make(map[string]*windowSet),
 		keyNameAccts:   make(map[string]*windowSet),
-		keyUpdTimes:    make(map[string][]time.Time),
-		nginxUserFails: make(map[string][]time.Time),
-		nginx4xxTimes:  make(map[string][]time.Time),
+		keyUpdTimes:    make(map[string]*rateWindow),
+		nginxUserFails: make(map[string]*rateWindow),
+		nginx4xxTimes:  make(map[string]*rateWindow),
 		ipTactics:      make(map[string]*windowSet),
 		rhythmFails:    make(map[string][]time.Time),
 	}
@@ -212,6 +316,61 @@ func New(cfg *config.Config, disp *alert.Dispatcher) *Engine {
 	return e
 }
 
+func (e *Engine) SetClock(fn func() time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if fn == nil {
+		e.nowFunc = time.Now
+	} else {
+		e.nowFunc = fn
+	}
+}
+
+func (e *Engine) now() time.Time {
+	e.mu.Lock()
+	fn := e.nowFunc
+	e.mu.Unlock()
+	if fn == nil {
+		return time.Now()
+	}
+	return fn()
+}
+
+func (e *Engine) SetIOCReloadHook(fn func()) {
+	e.bundleMu.Lock()
+	e.iocReloadHook = fn
+	e.bundleMu.Unlock()
+}
+
+// AllAttackerIPs returns the deduplicated list of attacker IPs from config and active rule bundles.
+func (e *Engine) AllAttackerIPs() []string {
+	merged := make(map[string]bool, len(e.attackerIPs))
+	for ip := range e.attackerIPs {
+		merged[ip] = true
+	}
+	if b := e.bundle.Load(); b != nil {
+		for ip := range b.AttackerIPs {
+			merged[ip] = true
+		}
+	}
+	out := make([]string, 0, len(merged))
+	for ip := range merged {
+		out = append(out, ip)
+	}
+	return out
+}
+
+func (e *Engine) RemoteBundleStatus() (bool, string) {
+	e.bundleMu.Lock()
+	lastErr := e.remoteLastErr
+	e.bundleMu.Unlock()
+	return e.remoteLoadOK.Load(), lastErr
+}
+
+func (e *Engine) AdmissionRejections() int64 {
+	return e.admissionRejections.Load()
+}
+
 func (e *Engine) LinesScanned() int64 {
 	return e.linesScanned.Load()
 }
@@ -241,7 +400,11 @@ func (e *Engine) ReloadRulesDir(dir string) error {
 	e.localBundle = cb
 	merged := MergeBundles(e.localBundle, e.remoteBundle)
 	e.bundle.Store(merged)
+	hook := e.iocReloadHook
 	e.bundleMu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	return nil
 }
 
@@ -251,13 +414,43 @@ func (e *Engine) UpdateRemoteBundle(cb *CompiledBundle) {
 	e.remoteBundle = cb
 	merged := MergeBundles(e.localBundle, e.remoteBundle)
 	e.bundle.Store(merged)
+	e.remoteLoadOK.Store(true)
+	e.remoteLastErr = ""
+	hook := e.iocReloadHook
 	e.bundleMu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+func (e *Engine) pollRemoteBundleOnce(ctx context.Context) {
+	if e.cfg.BundleURL == "" {
+		return
+	}
+	if cb, err := FetchAndCompileURL(ctx, e.cfg.BundleURL, e.cfg.BundleSHA256); err == nil {
+		e.UpdateRemoteBundle(cb)
+	} else {
+		e.bundleMu.Lock()
+		e.remoteLastErr = err.Error()
+		e.bundleMu.Unlock()
+		e.disp.Emit(alert.Event{
+			RuleID:   "WATCHER-CONFIG-ERR",
+			Severity: "P1",
+			Title:    "Remote Rule Bundle Poll Failed (Kept Last Known Good)",
+			Details:  err.Error(),
+			DedupKey: SanitizeURL(e.cfg.BundleURL),
+		})
+	}
 }
 
 // StartHotReloader watches RulesDir mtime and optional BundleURL for zero-restart updates.
+// If BundleURL is configured, it fetches immediately on startup before entering the poll loop.
 func (e *Engine) StartHotReloader(ctx context.Context) {
 	if e.cfg.RulesDir == "" && e.cfg.BundleURL == "" {
 		return
+	}
+	if e.cfg.BundleURL != "" {
+		e.pollRemoteBundleOnce(ctx)
 	}
 	lastFP := dirFingerprint(e.cfg.RulesDir)
 	dirTicker := time.NewTicker(5 * time.Second)
@@ -289,17 +482,7 @@ func (e *Engine) StartHotReloader(ctx context.Context) {
 				}
 			}
 		case <-urlCh:
-			if cb, err := FetchAndCompileURL(ctx, e.cfg.BundleURL, e.cfg.BundleSHA256); err == nil {
-				e.UpdateRemoteBundle(cb)
-			} else {
-				e.disp.Emit(alert.Event{
-					RuleID:   "WATCHER-CONFIG-ERR",
-					Severity: "P1",
-					Title:    "Remote Rule Bundle Poll Failed (Kept Last Known Good)",
-					Details:  err.Error(),
-					DedupKey: SanitizeURL(e.cfg.BundleURL),
-				})
-			}
+			e.pollRemoteBundleOnce(ctx)
 		}
 	}
 }
@@ -313,7 +496,7 @@ func (e *Engine) StartSweeper(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tk.C:
-			e.SweepExpired(time.Now())
+			e.SweepExpired(e.now())
 		}
 	}
 }
@@ -330,12 +513,14 @@ func (e *Engine) SweepExpired(now time.Time) {
 	pruneOuterMap(e.smtpAuthUsers, now.Add(-1*time.Hour))
 	pruneOuterMap(e.twoFAAccts, now.Add(-1*time.Hour))
 	pruneOuterMap(e.keyNameAccts, now.Add(-24*time.Hour))
-	pruneTimeSlices(e.logRate, now.Add(-2*time.Minute))
-	pruneTimeSlices(e.smtpAuthFails, now.Add(-5*time.Minute))
-	pruneTimeSlices(e.sshAuthFails, now.Add(-5*time.Minute))
-	pruneTimeSlices(e.keyUpdTimes, now.Add(-2*time.Minute))
-	pruneTimeSlices(e.nginxUserFails, now.Add(-5*time.Minute))
-	pruneTimeSlices(e.nginx4xxTimes, now.Add(-1*time.Minute))
+	pruneOuterMap(e.ipTactics, now.Add(-15*time.Minute))
+	pruneRateWindows(e.logRate, now)
+	pruneRateWindows(e.smtpAuthFails, now)
+	pruneRateWindows(e.sshAuthFails, now)
+	pruneRateWindows(e.keyUpdTimes, now)
+	pruneRateWindows(e.nginxUserFails, now)
+	pruneRateWindows(e.nginx4xxTimes, now)
+	pruneTimeSlices(e.rhythmFails, now.Add(-10*time.Minute))
 }
 
 func (e *Engine) WindowMapSizes() int {
@@ -345,7 +530,8 @@ func (e *Engine) WindowMapSizes() int {
 		len(e.mailSendAccts) + len(e.logOffsets) + len(e.logRate) +
 		len(e.smtpAccts) + len(e.smtpAuthFails) + len(e.smtpAuthUsers) +
 		len(e.sshAuthFails) + len(e.twoFAAccts) + len(e.keyNameAccts) +
-		len(e.keyUpdTimes) + len(e.nginxUserFails) + len(e.nginx4xxTimes)
+		len(e.keyUpdTimes) + len(e.nginxUserFails) + len(e.nginx4xxTimes) +
+		len(e.ipTactics) + len(e.rhythmFails)
 }
 
 func pruneOuterMap(store map[string]*windowSet, cutoff time.Time) {
@@ -354,6 +540,46 @@ func pruneOuterMap(store map[string]*windowSet, cutoff time.Time) {
 		if len(ws.entries) == 0 {
 			delete(store, outer)
 		}
+	}
+}
+
+func pruneRateWindows(store map[string]*rateWindow, now time.Time) {
+	for k, rw := range store {
+		if rw.prune(now) == 0 {
+			delete(store, k)
+		}
+	}
+}
+
+func evictOldestWindowKey(store map[string]*windowSet) {
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, ws := range store {
+		if first || ws.lastSeen.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = ws.lastSeen
+			first = false
+		}
+	}
+	if !first {
+		delete(store, oldestKey)
+	}
+}
+
+func evictOldestRateKey(store map[string]*rateWindow) {
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, rw := range store {
+		if first || rw.lastSeen.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = rw.lastSeen
+			first = false
+		}
+	}
+	if !first {
+		delete(store, oldestKey)
 	}
 }
 
@@ -507,6 +733,10 @@ func (e *Engine) isRogueUser(u string) bool {
 }
 
 func (e *Engine) evalCustomRegexes(logType, line string) {
+	e.evalCustomRegexesWithFields(logType, line, "")
+}
+
+func (e *Engine) evalCustomRegexesWithFields(logType, line, userAgent string) {
 	b := e.bundle.Load()
 	if b == nil || len(b.RegexRules) == 0 {
 		return
@@ -528,15 +758,62 @@ func (e *Engine) evalCustomRegexes(logType, line string) {
 		}
 	}
 	for _, cr := range list {
-		if cr.Re.MatchString(line) {
-			e.disp.Emit(alert.Event{
-				RuleID:   cr.Def.ID,
-				Severity: cr.Def.Severity,
-				Title:    cr.Def.Title,
-				Details:  fmt.Sprintf("Matched custom rule %s on %s stream", cr.Def.ID, logType),
-				DedupKey: cr.Def.ID,
-			})
+		target := line
+		if cr.Def.MatchField == "user_agent" {
+			if userAgent == "" {
+				continue
+			}
+			target = userAgent
 		}
+		matched := cr.Re.FindString(target)
+		if matched == "" {
+			continue
+		}
+		allOK := true
+		for _, mre := range cr.MatchAll {
+			if !mre.MatchString(target) {
+				allOK = false
+				break
+			}
+		}
+		if !allOK {
+			continue
+		}
+		excluded := false
+		for _, ere := range cr.Exclude {
+			if ere.MatchString(target) {
+				excluded = true
+				break
+			}
+		}
+		if excluded {
+			continue
+		}
+		meta := map[string]string{
+			"log_type": logType,
+		}
+		if cr.Def.FeedSource != "" {
+			meta["feed_source"] = cr.Def.FeedSource
+		}
+		if cr.Def.MatchField != "" {
+			meta["match_field"] = cr.Def.MatchField
+		}
+		dedup := cr.Def.ID
+		if len(matched) > 0 {
+			mTrunc := trunc(matched, 80)
+			meta["matched_indicator"] = mTrunc
+			if cr.Def.FeedSource != "" || cr.Def.MatchField != "" {
+				dedup = cr.Def.ID + "|" + strings.ToLower(mTrunc)
+			}
+		}
+		e.disp.Emit(alert.Event{
+			RuleID:   cr.Def.ID,
+			Severity: cr.Def.Severity,
+			Title:    cr.Def.Title,
+			Details:  fmt.Sprintf("Matched custom rule %s on %s stream (indicator=%q)", cr.Def.ID, logType, trunc(matched, 64)),
+			DedupKey: dedup,
+			Meta:     meta,
+		})
 	}
 }
 
@@ -568,12 +845,66 @@ func (e *Engine) isForgedIP(ipStr string) bool {
 	return ip.IsLoopback() || ip.IsPrivate()
 }
 
+// parseEventTime extracts an occurrence timestamp from a log line when present,
+// falling back to the engine clock (ingestion time) when absent or unparseable.
+func (e *Engine) parseEventTime(logType, line string) time.Time {
+	fallback := e.now().UTC()
+	switch logType {
+	case "nginx_access":
+		if l := strings.IndexByte(line, '['); l >= 0 {
+			if r := strings.IndexByte(line[l+1:], ']'); r > 0 {
+				tsStr := line[l+1 : l+1+r]
+				if t, err := time.Parse("02/Jan/2006:15:04:05 -0700", tsStr); err == nil {
+					return t.UTC()
+				}
+			}
+		}
+	case "http_json":
+		if payload := extractJSONPart(line); payload != "" {
+			var tsObj struct {
+				Timestamp string `json:"timestamp"`
+				TS        string `json:"ts"`
+				Time      string `json:"time"`
+			}
+			if err := json.Unmarshal([]byte(payload), &tsObj); err == nil {
+				for _, cand := range []string{tsObj.Timestamp, tsObj.TS, tsObj.Time} {
+					if cand == "" {
+						continue
+					}
+					if t, err := time.Parse(time.RFC3339Nano, cand); err == nil {
+						return t.UTC()
+					}
+					if t, err := time.Parse(time.RFC3339, cand); err == nil {
+						return t.UTC()
+					}
+				}
+			}
+		}
+	case "ssh_auth", "smtp", "syslog":
+		fields := strings.Fields(line)
+		if len(fields) > 0 {
+			if t, err := time.Parse(time.RFC3339Nano, fields[0]); err == nil {
+				return t.UTC()
+			}
+			if t, err := time.Parse(time.RFC3339, fields[0]); err == nil {
+				return t.UTC()
+			}
+		}
+		if len(line) >= 15 {
+			if t, err := time.Parse("Jan _2 15:04:05", line[:15]); err == nil {
+				return time.Date(fallback.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+			}
+		}
+	}
+	return fallback
+}
+
 // ProcessHTTPJSONLine evaluates a structured JSON HTTP/API request log line.
 func (e *Engine) ProcessHTTPJSONLine(line string) {
 	e.linesScanned.Add(1)
-	e.evalCustomRegexes("http_json", line)
-	now := time.Now()
+	now := e.parseEventTime("http_json", line)
 	if strings.Contains(line, `"event":"ip_binding_rejected"`) {
+		e.evalCustomRegexes("http_json", line)
 		e.processIPBindRejected(line, now)
 		return
 	}
@@ -583,14 +914,18 @@ func (e *Engine) ProcessHTTPJSONLine(line string) {
 	}
 	if strings.Contains(line, "|||") {
 		if cid, kname, pth, ua, ip, ok := parseAuditDelim(line); ok {
+			e.evalCustomRegexesWithFields("http_json", line, ua)
 			e.checkCommonIndicators("http_audit", ip, cid, kname, pth, ua, now)
+			return
 		}
 	}
+	e.evalCustomRegexes("http_json", line)
 }
 
 func (e *Engine) processHTTPAPIRequest(line string, now time.Time) {
 	payload := extractJSONPart(line)
 	if payload == "" {
+		e.evalCustomRegexes("http_json", line)
 		return
 	}
 	var obj struct {
@@ -602,8 +937,10 @@ func (e *Engine) processHTTPAPIRequest(line string, now time.Time) {
 		Body      json.RawMessage `json:"body"`
 	}
 	if err := json.Unmarshal([]byte(payload), &obj); err != nil {
+		e.evalCustomRegexes("http_json", line)
 		return
 	}
+	e.evalCustomRegexesWithFields("http_json", line, obj.UserAgent)
 
 	headersMap := parseHeadersRaw(obj.Headers)
 	bodyStr := parseBodyRaw(obj.Body)
@@ -812,15 +1149,17 @@ func (e *Engine) processIPBindRejected(line string, now time.Time) {
 // Format: <account_id>|||<api_key>|||<host>|||<path>|||<user_agent>|||<client_ip>
 func (e *Engine) ProcessAuditDelimLine(line string) {
 	e.linesScanned.Add(1)
-	e.evalCustomRegexes("audit_delim", line)
 	if !strings.Contains(line, "|||") {
+		e.evalCustomRegexes("audit_delim", line)
 		return
 	}
 	cid, kname, pth, ua, ip, ok := parseAuditDelim(line)
 	if !ok {
+		e.evalCustomRegexes("audit_delim", line)
 		return
 	}
-	now := time.Now()
+	e.evalCustomRegexesWithFields("audit_delim", line, ua)
+	now := e.parseEventTime("audit_delim", line)
 	e.checkCommonIndicators("audit_delim", ip, cid, kname, pth, ua, now)
 
 	// PERSIST-07: Configured campaign / probe patterns
@@ -962,7 +1301,7 @@ func (e *Engine) ProcessAuditCSVLine(line string) {
 	if err != nil || len(rec) < 16 {
 		return
 	}
-	now := time.Now()
+	now := e.parseEventTime("audit_csv", line)
 	cid, user, kname := rec[0], rec[1], rec[2]
 	mod, _, action, desc := rec[4], rec[5], rec[6], rec[7]
 	newVal, ip, status := rec[12], rec[13], rec[15]
@@ -1056,7 +1395,7 @@ func (e *Engine) ProcessAuditCSVLine(line string) {
 func (e *Engine) ProcessSMTPLine(line string) {
 	e.linesScanned.Add(1)
 	e.evalCustomRegexes("smtp", line)
-	now := time.Now()
+	now := e.parseEventTime("smtp", line)
 	low := strings.ToLower(line)
 
 	ip := ""
@@ -1120,7 +1459,7 @@ func (e *Engine) ProcessSMTPLine(line string) {
 func (e *Engine) ProcessSSHAuthLine(line string) {
 	e.linesScanned.Add(1)
 	e.evalCustomRegexes("ssh_auth", line)
-	now := time.Now()
+	now := e.parseEventTime("ssh_auth", line)
 
 	if m := reSSHFail.FindStringSubmatch(line); len(m) == 2 {
 		ip := m[1]
@@ -1267,17 +1606,7 @@ func (e *Engine) trackWindowMap(store map[string]*windowSet, outer, inner string
 			cutoff := now.Add(-win)
 			pruneOuterMap(store, cutoff)
 			if len(store) >= e.maxMapSize {
-				evict := e.maxMapSize / 10
-				if evict < 1 {
-					evict = 1
-				}
-				for k := range store {
-					delete(store, k)
-					evict--
-					if evict == 0 {
-						break
-					}
-				}
+				evictOldestWindowKey(store)
 			}
 		}
 		ws = newWindowSet()
@@ -1288,38 +1617,21 @@ func (e *Engine) trackWindowMap(store map[string]*windowSet, outer, inner string
 	return len(ws.entries)
 }
 
-func (e *Engine) trackRateSlice(store map[string][]time.Time, key string, win time.Duration, now time.Time) int {
+func (e *Engine) trackRateSlice(store map[string]*rateWindow, key string, win time.Duration, now time.Time) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if _, ok := store[key]; !ok && len(store) >= e.maxMapSize {
-		pruneTimeSlices(store, now.Add(-win))
+	rw, ok := store[key]
+	if !ok {
 		if len(store) >= e.maxMapSize {
-			evict := e.maxMapSize / 10
-			if evict < 1 {
-				evict = 1
-			}
-			for k := range store {
-				delete(store, k)
-				evict--
-				if evict == 0 {
-					break
-				}
+			pruneRateWindows(store, now)
+			if len(store) >= e.maxMapSize {
+				evictOldestRateKey(store)
 			}
 		}
+		rw = newRateWindow(win)
+		store[key] = rw
 	}
-	ts := store[key]
-	cut := now.Add(-win)
-	keep := ts[:0]
-	for _, t := range ts {
-		if t.After(cut) {
-			keep = append(keep, t)
-		}
-	}
-	if len(keep) < 2000 {
-		keep = append(keep, now)
-	}
-	store[key] = keep
-	return len(keep)
+	return rw.add(now)
 }
 
 // parseAuditDelim extracts (<digits>|||<key>|||<host>|||<path>|||<ua>|||<ip>) without regex allocation.

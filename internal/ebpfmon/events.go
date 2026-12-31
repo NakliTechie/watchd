@@ -9,8 +9,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/atrium-solutions/watchd/internal/hostmon"
@@ -23,14 +25,16 @@ var embeddedBPFObj []byte
 var ErrUnsupportedOS = errors.New("eBPF sensors require Linux >= 5.8")
 
 const (
-	EventKindExec       uint32 = 1
-	EventKindConnect    uint32 = 2
-	EventKindModuleLoad uint32 = 3
-	EventKindBPFLoad    uint32 = 4
-	EventKindPtrace     uint32 = 5
-	EventKindRawSocket  uint32 = 6
-	EventKindIOCEgress  uint32 = 7
-	EventKindLSMPtrace  uint32 = 8
+	EventKindExec             uint32 = 1
+	EventKindConnect          uint32 = 2
+	EventKindModuleLoad       uint32 = 3
+	EventKindBPFLoad          uint32 = 4
+	EventKindPtrace           uint32 = 5
+	EventKindRawSocket        uint32 = 6
+	EventKindIOCEgress        uint32 = 7
+	EventKindLSMPtrace        uint32 = 8
+	EventKindLSMFileOpen      uint32 = 9
+	EventKindLSMSocketConnect uint32 = 10
 
 	commLen      = 16
 	pathLen      = 128
@@ -42,7 +46,7 @@ const (
 	simpleEventSize  = 20 + commLen                                          // 36 bytes
 )
 
-// SimpleEvent is the decoded kernel record for finit_module, BPF_PROG_LOAD, ptrace, and AF_PACKET.
+// SimpleEvent is the decoded kernel record for finit_module, BPF_PROG_LOAD, ptrace, AF_PACKET, IOC egress, and LSM hooks.
 type SimpleEvent struct {
 	Kind uint32
 	PID  uint32
@@ -70,25 +74,275 @@ type ConnectEvent struct {
 	Comm    string
 }
 
+// IOCMap abstracts the kernel ioc_ipv4 hash map for production and unit-tested synchronization.
+type IOCMap interface {
+	Put(key, value any) error
+	Delete(key any) error
+	Keys() ([]uint32, error)
+}
+
+type ebpfIOCMapAdapter struct {
+	m *ebpf.Map
+}
+
+func (a ebpfIOCMapAdapter) Put(key, value any) error { return a.m.Put(key, value) }
+func (a ebpfIOCMapAdapter) Delete(key any) error     { return a.m.Delete(key) }
+func (a ebpfIOCMapAdapter) Keys() ([]uint32, error) {
+	var keys []uint32
+	var k uint32
+	var v uint8
+	iter := a.m.Iterate()
+	for iter.Next(&k, &v) {
+		keys = append(keys, k)
+	}
+	if err := iter.Err(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// IOCSyncStats reports the outcome of reconciling userspace IPv4 indicators into the kernel map.
+type IOCSyncStats struct {
+	Expected  int `json:"expected"`
+	Installed int `json:"installed"`
+	Removed   int `json:"removed"`
+	Rejected  int `json:"rejected"`
+	Errors    int `json:"errors"`
+}
+
+// SensorHealthSnapshot captures the runtime health and coverage state of kernel eBPF sensors.
+type SensorHealthSnapshot struct {
+	Enabled          bool              `json:"enabled"`
+	Active           bool              `json:"active"`
+	FallbackMode     string            `json:"fallback_mode,omitempty"`
+	AttachedPrograms []string          `json:"attached_programs,omitempty"`
+	FailedPrograms   map[string]string `json:"failed_programs,omitempty"`
+	IOCSync          IOCSyncStats      `json:"ioc_sync"`
+	LastReadAt       string            `json:"last_read_at,omitempty"`
+	EventsDispatched int64             `json:"events_dispatched"`
+	DecodeErrors     int64             `json:"decode_errors"`
+	ReadErrors       int64             `json:"read_errors"`
+	RingbufDrops     uint64            `json:"ringbuf_drops"`
+	LastError        string            `json:"last_error,omitempty"`
+}
+
+// HealthRegistry tracks live eBPF attachment, IOC sync, decode errors, and ringbuf drop counters.
+type HealthRegistry struct {
+	mu               sync.Mutex
+	enabled          bool
+	active           bool
+	fallbackMode     string
+	attachedPrograms map[string]bool
+	failedPrograms   map[string]string
+	iocSync          IOCSyncStats
+	lastReadAt       time.Time
+	eventsDispatched int64
+	decodeErrors     int64
+	readErrors       int64
+	ringbufDrops     uint64
+	lastError        string
+}
+
+func NewHealthRegistry(enabled bool) *HealthRegistry {
+	return &HealthRegistry{
+		enabled:          enabled,
+		attachedPrograms: make(map[string]bool),
+		failedPrograms:   make(map[string]string),
+	}
+}
+
+func (h *HealthRegistry) RecordAttach(prog string, err error) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err == nil {
+		h.attachedPrograms[prog] = true
+		delete(h.failedPrograms, prog)
+	} else {
+		h.failedPrograms[prog] = err.Error()
+	}
+}
+
+func (h *HealthRegistry) SetActive(active bool, fallbackMode, lastErr string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.active = active
+	h.fallbackMode = fallbackMode
+	if lastErr != "" {
+		h.lastError = lastErr
+	}
+}
+
+func (h *HealthRegistry) RecordIOCSync(stats IOCSyncStats, err error) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.iocSync = stats
+	if err != nil {
+		h.lastError = err.Error()
+	}
+}
+
+func (h *HealthRegistry) RecordEventDispatched(now time.Time) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.eventsDispatched++
+	h.lastReadAt = now
+}
+
+func (h *HealthRegistry) RecordDecodeError(err error) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.decodeErrors++
+	if err != nil {
+		h.lastError = err.Error()
+	}
+}
+
+func (h *HealthRegistry) RecordReadError(err error) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.readErrors++
+	if err != nil {
+		h.lastError = err.Error()
+	}
+}
+
+func (h *HealthRegistry) SetRingbufDrops(drops uint64) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ringbufDrops = drops
+}
+
+func (h *HealthRegistry) Snapshot() SensorHealthSnapshot {
+	if h == nil {
+		return SensorHealthSnapshot{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	attached := make([]string, 0, len(h.attachedPrograms))
+	for p := range h.attachedPrograms {
+		attached = append(attached, p)
+	}
+	sort.Strings(attached)
+	var failed map[string]string
+	if len(h.failedPrograms) > 0 {
+		failed = make(map[string]string, len(h.failedPrograms))
+		for k, v := range h.failedPrograms {
+			failed[k] = v
+		}
+	}
+	lastRead := ""
+	if !h.lastReadAt.IsZero() {
+		lastRead = h.lastReadAt.UTC().Format(time.RFC3339)
+	}
+	return SensorHealthSnapshot{
+		Enabled:          h.enabled,
+		Active:           h.active,
+		FallbackMode:     h.fallbackMode,
+		AttachedPrograms: attached,
+		FailedPrograms:   failed,
+		IOCSync:          h.iocSync,
+		LastReadAt:       lastRead,
+		EventsDispatched: h.eventsDispatched,
+		DecodeErrors:     h.decodeErrors,
+		ReadErrors:       h.readErrors,
+		RingbufDrops:     h.ringbufDrops,
+		LastError:        h.lastError,
+	}
+}
+
+// RunOptions configures IOC map synchronization and health reporting for RunWithOptions.
+type RunOptions struct {
+	IOCProvider func() []string
+	IOCReloadCh <-chan struct{}
+	Health      *HealthRegistry
+}
+
 // SyncIOCIPv4Map populates the in-kernel cgroup_skb/egress ioc_ipv4 hash map from IPv4 strings.
 func SyncIOCIPv4Map(m *ebpf.Map, ips []string) int {
 	if m == nil {
 		return 0
 	}
-	loaded := 0
-	one := uint8(1)
+	stats, _ := SyncIOCIPv4MapWithStats(ebpfIOCMapAdapter{m: m}, ips)
+	return stats.Installed
+}
+
+// SyncIOCIPv4MapWithStats reconciles additions and removals in the kernel ioc_ipv4 map
+// and reports expected, installed, removed, rejected, and error counts.
+func SyncIOCIPv4MapWithStats(m IOCMap, ips []string) (IOCSyncStats, error) {
+	var stats IOCSyncStats
+	if m == nil {
+		return stats, errors.New("ioc_ipv4 map is nil")
+	}
+	desired := make(map[uint32]bool, len(ips))
 	for _, raw := range ips {
-		ip := net.ParseIP(strings.TrimSpace(raw)).To4()
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		ip := net.ParseIP(s).To4()
 		if ip == nil {
+			stats.Rejected++
 			continue
 		}
 		key := binary.LittleEndian.Uint32(ip)
-		if err := m.Put(&key, &one); err == nil {
-			loaded++
+		desired[key] = true
+	}
+	stats.Expected = len(desired)
+
+	existingKeys, err := m.Keys()
+	var errs []error
+	if err != nil {
+		stats.Errors++
+		errs = append(errs, fmt.Errorf("iterate ioc_ipv4: %w", err))
+	}
+	existing := make(map[uint32]bool, len(existingKeys))
+	for _, k := range existingKeys {
+		existing[k] = true
+		if !desired[k] {
+			key := k
+			if delErr := m.Delete(&key); delErr != nil {
+				stats.Errors++
+				errs = append(errs, fmt.Errorf("delete stale ioc key %d: %w", k, delErr))
+			} else {
+				stats.Removed++
+			}
 		}
 	}
-	return loaded
+
+	one := uint8(1)
+	for k := range desired {
+		key := k
+		if err := m.Put(&key, &one); err != nil {
+			stats.Errors++
+			errs = append(errs, fmt.Errorf("put ioc key %d: %w", k, err))
+		} else {
+			stats.Installed++
+		}
+	}
+	return stats, errors.Join(errs...)
 }
+
 func LoadSpec() (*ebpf.CollectionSpec, error) {
 	return ebpf.LoadCollectionSpecFromReader(bytes.NewReader(embeddedBPFObj))
 }
@@ -100,7 +354,7 @@ func cString(b []byte) string {
 	return strings.TrimSpace(string(b))
 }
 
-// DecodeRecord decodes a raw BPF ringbuf record into either *ExecEvent or *ConnectEvent.
+// DecodeRecord decodes a raw BPF ringbuf record into *ExecEvent, *ConnectEvent, or *SimpleEvent.
 func DecodeRecord(raw []byte) (any, error) {
 	if len(raw) < 4 {
 		return nil, fmt.Errorf("short bpf record (%d bytes)", len(raw))
@@ -146,7 +400,8 @@ func DecodeRecord(raw []byte) (any, error) {
 		}
 		return ev, nil
 
-	case EventKindModuleLoad, EventKindBPFLoad, EventKindPtrace, EventKindRawSocket, EventKindIOCEgress, EventKindLSMPtrace:
+	case EventKindModuleLoad, EventKindBPFLoad, EventKindPtrace, EventKindRawSocket,
+		EventKindIOCEgress, EventKindLSMPtrace, EventKindLSMFileOpen, EventKindLSMSocketConnect:
 		if len(raw) < simpleEventSize {
 			return nil, fmt.Errorf("short simple_event (%d < %d)", len(raw), simpleEventSize)
 		}
@@ -164,8 +419,14 @@ func DecodeRecord(raw []byte) (any, error) {
 	}
 }
 
-// DispatchRecord decodes a ringbuf record and routes it into hostmon's real-time evaluators.
+// DispatchRecord decodes a ringbuf record and routes it into hostmon's real-time evaluators
+// using the same feature toggles and parent-resolution predicate as /proc polling.
 func DispatchRecord(hm *hostmon.Monitor, raw []byte, now time.Time) error {
+	return DispatchRecordWithProcRoot(hm, "/proc", raw, now)
+}
+
+// DispatchRecordWithProcRoot allows tests to inject a synthetic procRoot for parent resolution.
+func DispatchRecordWithProcRoot(hm *hostmon.Monitor, procRoot string, raw []byte, now time.Time) error {
 	rec, err := DecodeRecord(raw)
 	if err != nil {
 		return err
@@ -186,28 +447,24 @@ func DispatchRecord(hm *hostmon.Monitor, raw []byte, now time.Time) error {
 			cmdline = ev.Filename
 		}
 		parentComm := ""
-		switch strings.ToLower(comm) {
-		case "sh", "bash", "dash", "ash", "zsh":
-			parentComm = hostmon.ReadParentComm("/proc", pidStr)
+		if hostmon.NeedsParentComm(comm) {
+			parentComm = hostmon.ReadParentComm(procRoot, pidStr)
 		}
-		hm.EvaluateAgenticProcess(pidStr, comm, cmdline, "")
-		hm.EvaluateCloudExfilProcess(pidStr, comm, cmdline, ev.Filename, "")
-		hm.EvaluateKernelNetCmd(pidStr, comm, cmdline)
-		hm.EvaluateV12ExecProcess(pidStr, comm, parentComm, ev.Filename, cmdline)
+		hm.DispatchEBPFExec(pidStr, comm, parentComm, ev.Filename, cmdline)
 
 	case *ConnectEvent:
 		if ev.PID == myPID {
 			return nil
 		}
 		pidStr := strconv.FormatUint(uint64(ev.PID), 10)
-		hm.EvaluateOutboundConnect(pidStr, ev.Comm, ev.DstIP, ev.DstPort, now)
+		hm.DispatchEBPFConnect(pidStr, ev.Comm, ev.DstIP, ev.DstPort, now)
 
 	case *SimpleEvent:
 		if ev.PID == myPID {
 			return nil
 		}
 		pidStr := strconv.FormatUint(uint64(ev.PID), 10)
-		hm.EvaluateKernelEvent(ev.Kind, pidStr, ev.Comm, ev.Arg0, ev.Arg1)
+		hm.DispatchEBPFKernelEvent(ev.Kind, pidStr, ev.Comm, ev.Arg0, ev.Arg1, now)
 	}
 	return nil
 }

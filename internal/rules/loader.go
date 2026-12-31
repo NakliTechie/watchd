@@ -16,15 +16,21 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/atrium-solutions/watchd/internal/config"
 )
 
-// RegexRuleDef defines a hot-reloadable external regex rule in rules.d/*.json.
+// RegexRuleDef defines a hot-reloadable external regex/structured rule in rules.d/*.json.
 type RegexRuleDef struct {
-	ID       string `json:"id"`
-	Severity string `json:"severity"` // P0, P1, P2
-	Title    string `json:"title"`
-	LogType  string `json:"log_type"` // "http_json", "audit_delim", "audit_csv", "smtp", "ssh_auth", "any"
-	Pattern  string `json:"pattern"`
+	ID         string   `json:"id"`
+	Severity   string   `json:"severity"`              // P0, P1, P2
+	Title      string   `json:"title"`
+	LogType    string   `json:"log_type"`              // "http_json", "nginx_access", "sql_errorlog", "audit_delim", "audit_csv", "mysql_slow", "smtp", "ssh_auth", "syslog", "any"
+	Pattern    string   `json:"pattern"`               // primary RE2 pattern (must match)
+	MatchAll   []string `json:"match_all,omitempty"`   // optional additional RE2 patterns that must all match (Sigma AND)
+	Exclude    []string `json:"exclude,omitempty"`     // optional RE2 patterns that must NOT match (Sigma NOT / filter)
+	MatchField string   `json:"match_field,omitempty"` // optional parsed field target (e.g. "user_agent")
+	FeedSource string   `json:"feed_source,omitempty"` // optional feed provenance (e.g. "threatdefence", "sigma")
 }
 
 // RuleBundle is the JSON schema for rules.d/*.json and remote HTTPS/GCS/S3 bundles.
@@ -44,8 +50,10 @@ type RuleBundle struct {
 }
 
 type CompiledRegexRule struct {
-	Def RegexRuleDef
-	Re  *regexp.Regexp
+	Def      RegexRuleDef
+	Re       *regexp.Regexp
+	MatchAll []*regexp.Regexp
+	Exclude  []*regexp.Regexp
 }
 
 // CompiledBundle is an immutable, pre-compiled snapshot swapped atomically on reload.
@@ -124,21 +132,25 @@ func MergeBundles(a, b *CompiledBundle) *CompiledBundle {
 }
 
 // buildRegexIndexes groups custom regex rules by log_type (merging "any" rules) and compiles
-// a single combined RE2 pre-filter per log_type so clean log lines pay O(1) regex pass.
+// a single combined RE2 pre-filter per log_type for full-line rules so clean log lines pay O(1) regex pass.
 func (cb *CompiledBundle) buildRegexIndexes() {
 	if len(cb.RegexRules) == 0 {
 		return
 	}
-	knownTypes := []string{"nginx_access", "http_json", "audit_delim", "audit_csv", "sql_errorlog", "smtp", "ssh_auth", "syslog", "any"}
+	knownTypes := []string{"nginx_access", "http_json", "audit_delim", "audit_csv", "sql_errorlog", "mysql_slow", "smtp", "ssh_auth", "syslog", "any"}
 	cb.byLogType = make(map[string][]CompiledRegexRule, len(knownTypes))
 	cb.preFilter = make(map[string]*regexp.Regexp, len(knownTypes))
 
 	for _, lt := range knownTypes {
 		var list []CompiledRegexRule
 		var pats []string
+		hasFieldScoped := false
 		for _, cr := range cb.RegexRules {
 			if cr.Def.LogType == "any" || cr.Def.LogType == lt {
 				list = append(list, cr)
+				if cr.Def.MatchField != "" {
+					hasFieldScoped = true
+				}
 				pats = append(pats, "(?:"+cr.Def.Pattern+")")
 			}
 		}
@@ -146,7 +158,7 @@ func (cb *CompiledBundle) buildRegexIndexes() {
 			continue
 		}
 		cb.byLogType[lt] = list
-		if len(list) > 1 {
+		if len(list) > 1 && !hasFieldScoped {
 			if comb, err := regexp.Compile(strings.Join(pats, "|")); err == nil {
 				cb.preFilter[lt] = comb
 			}
@@ -167,7 +179,7 @@ func SanitizeURL(raw string) string {
 }
 
 // LoadAndCompileDir validates and compiles all *.json files in dir.
-// If dir is explicitly set and does not exist, or ANY file has invalid JSON/regex,
+// If dir is explicitly set and does not exist, or ANY file has invalid JSON/regex/schema,
 // an error is returned and nothing is swapped.
 func LoadAndCompileDir(dir string) (*CompiledBundle, error) {
 	cb := EmptyBundle()
@@ -195,6 +207,7 @@ func LoadAndCompileDir(dir string) (*CompiledBundle, error) {
 		}
 		cb.SourceCount++
 	}
+	cb.buildRegexIndexes()
 	return cb, nil
 }
 
@@ -230,6 +243,7 @@ func FetchAndCompileURL(ctx context.Context, rawURL, expectedSHA256 string) (*Co
 		return nil, err
 	}
 	cb.SourceCount = 1
+	cb.buildRegexIndexes()
 	return cb, nil
 }
 
@@ -247,15 +261,43 @@ func mergeBundleJSON(cb *CompiledBundle, data []byte, src string) error {
 		}
 		if r.Severity == "" {
 			r.Severity = "P1"
+		} else if !config.IsValidSeverity(r.Severity) {
+			return fmt.Errorf("invalid severity %q in %s rule %s (want P0, P1, or P2)", r.Severity, src, r.ID)
 		}
 		if r.LogType == "" {
 			r.LogType = "any"
+		} else if r.LogType != "any" && !config.IsValidLogType(r.LogType) {
+			return fmt.Errorf("invalid log_type %q in %s rule %s", r.LogType, src, r.ID)
+		}
+		if r.MatchField != "" && r.MatchField != "user_agent" {
+			return fmt.Errorf("invalid match_field %q in %s rule %s (want empty or user_agent)", r.MatchField, src, r.ID)
 		}
 		re, err := regexp.Compile(r.Pattern)
 		if err != nil {
-			return fmt.Errorf("invalid regex in %s rule %s: %w", src, r.ID, err)
+			return fmt.Errorf("invalid regex in %s rule %s field pattern: %w", src, r.ID, err)
 		}
-		cb.RegexRules = append(cb.RegexRules, CompiledRegexRule{Def: r, Re: re})
+		var matchAll []*regexp.Regexp
+		for i, mp := range r.MatchAll {
+			mre, err := regexp.Compile(mp)
+			if err != nil {
+				return fmt.Errorf("invalid regex in %s rule %s field match_all[%d]: %w", src, r.ID, i, err)
+			}
+			matchAll = append(matchAll, mre)
+		}
+		var exclude []*regexp.Regexp
+		for i, ep := range r.Exclude {
+			ere, err := regexp.Compile(ep)
+			if err != nil {
+				return fmt.Errorf("invalid regex in %s rule %s field exclude[%d]: %w", src, r.ID, i, err)
+			}
+			exclude = append(exclude, ere)
+		}
+		cb.RegexRules = append(cb.RegexRules, CompiledRegexRule{
+			Def:      r,
+			Re:       re,
+			MatchAll: matchAll,
+			Exclude:  exclude,
+		})
 	}
 	for _, ip := range rb.AttackerIPs {
 		if s := strings.TrimSpace(ip); s != "" {
@@ -303,6 +345,9 @@ func mergeBundleJSON(cb *CompiledBundle, data []byte, src string) error {
 	}
 	for _, ip := range rb.AllowlistIPs {
 		if s := strings.TrimSpace(ip); s != "" {
+			if net.ParseIP(s) == nil {
+				return fmt.Errorf("invalid allowlist_ips entry %q in %s", s, src)
+			}
 			cb.AllowIPs[s] = true
 		}
 	}

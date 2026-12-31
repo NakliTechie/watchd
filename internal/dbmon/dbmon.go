@@ -26,18 +26,20 @@ var (
 )
 
 type Monitor struct {
-	cfg          config.DBMonitorCfg
-	disp         *alert.Dispatcher
-	linesScanned atomic.Int64
-	mu           sync.Mutex
-	slowTimes    []time.Time
-	pgSlowTimes  []time.Time
-	lastQ        float64
-	lastBytes    float64
-	lastPoll     time.Time
-	qpsHistory   []float64
-	conHistory   []float64
-	pgConHistory []float64
+	cfg               config.DBMonitorCfg
+	disp              *alert.Dispatcher
+	linesScanned      atomic.Int64
+	incompleteSamples atomic.Int64
+	mu                sync.Mutex
+	slowTimes         []time.Time
+	pgSlowTimes       []time.Time
+	lastQ             float64
+	lastQPoll         time.Time
+	lastBytes         float64
+	lastBytesPoll     time.Time
+	qpsHistory        []float64
+	conHistory        []float64
+	pgConHistory      []float64
 }
 
 func New(cfg config.DBMonitorCfg, disp *alert.Dispatcher) *Monitor {
@@ -46,6 +48,10 @@ func New(cfg config.DBMonitorCfg, disp *alert.Dispatcher) *Monitor {
 
 func (m *Monitor) LinesScanned() int64 {
 	return m.linesScanned.Load()
+}
+
+func (m *Monitor) IncompleteSamples() int64 {
+	return m.incompleteSamples.Load()
 }
 
 // Run blocks until ctx is cancelled so callers can join it cleanly before shutting down the dispatcher.
@@ -159,6 +165,8 @@ func (m *Monitor) pollStatusLoop(ctx context.Context) {
 }
 
 // EvaluateGlobalStatus parses tab/space-separated `SHOW GLOBAL STATUS` output for DB-02 & DB-03.
+// Each cumulative counter is validated for presence independently so incomplete samples never
+// zero-corrupt baselines or fabricate spikes on the next poll.
 func (m *Monitor) EvaluateGlobalStatus(output string, now time.Time) {
 	vals := make(map[string]float64)
 	for _, line := range strings.Split(output, "\n") {
@@ -169,43 +177,62 @@ func (m *Monitor) EvaluateGlobalStatus(output string, now time.Time) {
 			}
 		}
 	}
-	q := vals["Questions"]
-	bs := vals["Bytes_sent"]
-	tc := vals["Threads_connected"]
+	q, okQ := vals["Questions"]
+	bs, okBS := vals["Bytes_sent"]
+	tc, okTC := vals["Threads_connected"]
+
+	if !okQ || !okBS {
+		m.incompleteSamples.Add(1)
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.lastPoll.IsZero() && now.After(m.lastPoll) {
-		dt := now.Sub(m.lastPoll).Seconds()
-		if dt > 0 && q >= m.lastQ && bs >= m.lastBytes {
-			qps := (q - m.lastQ) / dt
-			mbPerMin := ((bs - m.lastBytes) / (1024 * 1024)) * (60.0 / dt)
 
-			if len(m.qpsHistory) >= 5 {
-				avg := mean(m.qpsHistory)
-				if avg > 10 && qps > avg*m.cfg.QPSSpikeMultiplier {
+	if okQ {
+		if !m.lastQPoll.IsZero() && now.After(m.lastQPoll) {
+			dt := now.Sub(m.lastQPoll).Seconds()
+			if dt > 0 && q >= m.lastQ {
+				qps := (q - m.lastQ) / dt
+				if len(m.qpsHistory) >= 5 {
+					avg := mean(m.qpsHistory)
+					if avg > 10 && qps > avg*m.cfg.QPSSpikeMultiplier {
+						m.disp.Emit(alert.Event{
+							RuleID:   "DB-02",
+							Severity: "P1",
+							Title:    "Database QPS Spike Detected",
+							Details:  fmt.Sprintf("Current QPS=%.1f vs rolling avg=%.1f (%.1fx)", qps, avg, qps/avg),
+							DedupKey: "qps_spike",
+						})
+					}
+				}
+				m.qpsHistory = appendCap(m.qpsHistory, qps, 30)
+			}
+		}
+		m.lastQ = q
+		m.lastQPoll = now
+	}
+
+	if okBS {
+		if !m.lastBytesPoll.IsZero() && now.After(m.lastBytesPoll) {
+			dt := now.Sub(m.lastBytesPoll).Seconds()
+			if dt > 0 && bs >= m.lastBytes {
+				mbPerMin := ((bs - m.lastBytes) / (1024 * 1024)) * (60.0 / dt)
+				if mbPerMin >= m.cfg.BytesSentMBPerMin {
 					m.disp.Emit(alert.Event{
 						RuleID:   "DB-02",
-						Severity: "P1",
-						Title:    "Database QPS Spike Detected",
-						Details:  fmt.Sprintf("Current QPS=%.1f vs rolling avg=%.1f (%.1fx)", qps, avg, qps/avg),
-						DedupKey: "qps_spike",
+						Severity: "P0",
+						Title:    "Database Outbound Data Spike (Bytes_sent)",
+						Details:  fmt.Sprintf("MySQL Bytes_sent=%.1f MB/min (threshold %.1f MB/min)", mbPerMin, m.cfg.BytesSentMBPerMin),
+						DedupKey: "bytes_sent",
 					})
 				}
 			}
-			if mbPerMin >= m.cfg.BytesSentMBPerMin {
-				m.disp.Emit(alert.Event{
-					RuleID:   "DB-02",
-					Severity: "P0",
-					Title:    "Database Outbound Data Spike (Bytes_sent)",
-					Details:  fmt.Sprintf("MySQL Bytes_sent=%.1f MB/min (threshold %.1f MB/min)", mbPerMin, m.cfg.BytesSentMBPerMin),
-					DedupKey: "bytes_sent",
-				})
-			}
-			m.qpsHistory = appendCap(m.qpsHistory, qps, 30)
 		}
+		m.lastBytes = bs
+		m.lastBytesPoll = now
 	}
-	if tc > 0 {
+
+	if okTC && tc > 0 {
 		if len(m.conHistory) >= 5 {
 			avg := mean(m.conHistory)
 			if avg > 5 && tc > avg*m.cfg.ConnSpikeMultiplier {
@@ -220,9 +247,6 @@ func (m *Monitor) EvaluateGlobalStatus(output string, now time.Time) {
 		}
 		m.conHistory = appendCap(m.conHistory, tc, 30)
 	}
-	m.lastQ = q
-	m.lastBytes = bs
-	m.lastPoll = now
 }
 
 func appendCap(s []float64, v float64, max int) []float64 {

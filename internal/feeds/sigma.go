@@ -151,6 +151,7 @@ func parseMinimalSigmaYAML(raw string) parsedSigmaDoc {
 	}
 	section := ""
 	curSel := ""
+	selIndent := 0
 	var curClause *sigmaFieldClause
 
 	flushClause := func() {
@@ -170,6 +171,7 @@ func parseMinimalSigmaYAML(raw string) parsedSigmaDoc {
 		if indent == 0 {
 			flushClause()
 			curSel = ""
+			selIndent = 0
 			k, v, ok := splitYAMLKV(trimmed)
 			if !ok {
 				continue
@@ -211,7 +213,10 @@ func parseMinimalSigmaYAML(raw string) parsedSigmaDoc {
 		}
 
 		if section == "detection" {
-			if indent == 2 {
+			if selIndent == 0 {
+				selIndent = indent
+			}
+			if indent == selIndent {
 				flushClause()
 				k, v, ok := splitYAMLKV(trimmed)
 				if !ok {
@@ -228,10 +233,28 @@ func parseMinimalSigmaYAML(raw string) parsedSigmaDoc {
 			if curSel == "" {
 				continue
 			}
-			// List item under current field clause
+			// List item under current selection or field clause
 			if strings.HasPrefix(trimmed, "- ") {
-				val := unquoteYAML(strings.TrimSpace(trimmed[2:]))
-				if curClause != nil && val != "" {
+				item := strings.TrimSpace(trimmed[2:])
+				// Handle list-of-maps item like "- Image|endswith: '/nc'"
+				if k, v, ok := splitYAMLKV(item); ok && !strings.HasPrefix(item, "'") && !strings.HasPrefix(item, "\"") && !strings.Contains(k, " ") {
+					flushClause()
+					parts := strings.Split(k, "|")
+					fc := sigmaFieldClause{
+						Field:     parts[0],
+						Modifiers: parts[1:],
+					}
+					if val := unquoteYAML(v); val != "" {
+						fc.Values = append(fc.Values, val)
+					}
+					curClause = &fc
+					continue
+				}
+				val := unquoteYAML(item)
+				if val != "" {
+					if curClause == nil {
+						curClause = &sigmaFieldClause{Field: "_keyword"}
+					}
 					curClause.Values = append(curClause.Values, val)
 				}
 				continue
@@ -267,10 +290,29 @@ func splitYAMLKV(s string) (string, string, bool) {
 
 func unquoteYAML(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) >= 2 && ((s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"')) {
-		return s[1 : len(s)-1]
+	if len(s) == 0 {
+		return ""
+	}
+	if s[0] == '\'' || s[0] == '"' {
+		q := s[0]
+		if end := strings.IndexByte(s[1:], q); end >= 0 {
+			return s[1 : end+1]
+		}
+	}
+	if idx := strings.Index(s, " #"); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
 	}
 	return s
+}
+
+var noisyGenericPatterns = map[string]bool{
+	"mozilla/5.0":      true,
+	"mozilla/4.0":      true,
+	"http/1.1":         true,
+	"http/1.0":         true,
+	"text/html":        true,
+	"application/json": true,
+	"user-agent":       true,
 }
 
 func sigmaDocToWatchdRule(doc parsedSigmaDoc, filename string, idx int) (rules.RegexRuleDef, string) {
@@ -279,17 +321,19 @@ func sigmaDocToWatchdRule(doc parsedSigmaDoc, filename string, idx int) (rules.R
 	case "windows", "macos", "okta", "azure", "gcp", "m365", "aws", "github":
 		return rules.RegexRuleDef{}, "unsupported product " + doc.Product
 	}
-	if strings.Contains(strings.ToLower(doc.Condition), "correlation") || doc.Condition == "" {
-		return rules.RegexRuleDef{}, "missing or correlation-only condition"
+	cond := strings.TrimSpace(doc.Condition)
+	condLow := strings.ToLower(cond)
+	if cond == "" || strings.Contains(condLow, "correlation") || strings.Contains(cond, "|") || strings.Contains(condLow, " near ") {
+		return rules.RegexRuleDef{}, "unsupported or missing condition: " + cond
 	}
 
 	logType := "any"
 	switch {
-	case doc.Category == "webserver" || doc.Service == "nginx" || doc.Service == "apache":
+	case doc.Category == "webserver" || doc.Category == "proxy" || doc.Service == "nginx" || doc.Service == "apache":
 		logType = "nginx_access"
 	case doc.Service == "sshd" || doc.Service == "auth":
 		logType = "ssh_auth"
-	case doc.Service == "syslog" || doc.Service == "kernel":
+	case doc.Service == "syslog" || doc.Service == "kernel" || doc.Service == "auditd" || doc.Product == "linux":
 		logType = "syslog"
 	}
 
@@ -303,46 +347,34 @@ func sigmaDocToWatchdRule(doc parsedSigmaDoc, filename string, idx int) (rules.R
 		sev = "P2"
 	}
 
-	// Collect positive selections (ignore filter_* blocks)
-	var selNames []string
-	for name := range doc.Selections {
-		if strings.HasPrefix(strings.ToLower(name), "filter") {
+	// Compile each named selection into its constituent AND-clauses.
+	selPatterns := make(map[string][]string, len(doc.Selections))
+	selReasons := make(map[string]string, len(doc.Selections))
+	for name, clauses := range doc.Selections {
+		pats, reason := compileSigmaSelection(clauses)
+		if reason != "" {
+			selReasons[name] = reason
 			continue
 		}
-		selNames = append(selNames, name)
+		selPatterns[name] = pats
 	}
-	sort.Strings(selNames)
 
-	var patterns []string
-	for _, name := range selNames {
-		for _, fc := range doc.Selections[name] {
-			isRegex := false
-			for _, mod := range fc.Modifiers {
-				if mod == "re" {
-					isRegex = true
-				}
-			}
-			for _, v := range fc.Values {
-				if len(v) < 6 {
-					continue // reject overly short patterns that cause false positives
-				}
-				if isRegex {
-					if _, err := regexp.Compile(v); err == nil {
-						patterns = append(patterns, "(?:"+v+")")
-					}
-				} else {
-					patterns = append(patterns, regexp.QuoteMeta(v))
-				}
-			}
+	matchAll, exclude, reason := compileSigmaCondition(cond, doc.Selections, selPatterns, selReasons)
+	if reason != "" {
+		return rules.RegexRuleDef{}, reason
+	}
+	if len(matchAll) == 0 {
+		return rules.RegexRuleDef{}, "no usable positive patterns"
+	}
+	for _, p := range matchAll {
+		if _, err := regexp.Compile(p); err != nil {
+			return rules.RegexRuleDef{}, "regex compile error: " + err.Error()
 		}
 	}
-	if len(patterns) == 0 {
-		return rules.RegexRuleDef{}, "no usable patterns (>= 6 chars)"
-	}
-
-	combined := "(?i)(?:" + strings.Join(patterns, "|") + ")"
-	if _, err := regexp.Compile(combined); err != nil {
-		return rules.RegexRuleDef{}, "regex compile error: " + err.Error()
+	for _, p := range exclude {
+		if _, err := regexp.Compile(p); err != nil {
+			return rules.RegexRuleDef{}, "exclude regex compile error: " + err.Error()
+		}
 	}
 
 	id := "SIGMA-" + sanitizeRuleID(doc.ID)
@@ -355,13 +387,268 @@ func sigmaDocToWatchdRule(doc parsedSigmaDoc, filename string, idx int) (rules.R
 		title = id
 	}
 
-	return rules.RegexRuleDef{
-		ID:       id,
-		Severity: sev,
-		Title:    title,
-		LogType:  logType,
-		Pattern:  combined,
-	}, ""
+	def := rules.RegexRuleDef{
+		ID:         id,
+		Severity:   sev,
+		Title:      title,
+		LogType:    logType,
+		Pattern:    matchAll[0],
+		Exclude:    exclude,
+		FeedSource: "sigma",
+	}
+	if len(matchAll) > 1 {
+		def.MatchAll = matchAll[1:]
+	}
+	return def, ""
+}
+
+// compileSigmaSelection turns one Sigma selection map/list into ANDed regex clauses.
+func compileSigmaSelection(clauses []sigmaFieldClause) ([]string, string) {
+	var out []string
+	for _, fc := range clauses {
+		isRegex := false
+		isAll := false
+		for _, mod := range fc.Modifiers {
+			switch strings.ToLower(mod) {
+			case "re":
+				isRegex = true
+			case "all":
+				isAll = true
+			case "contains", "startswith", "endswith", "base64", "cased":
+				// supported best-effort string matching
+			default:
+				return nil, "unsupported field modifier: " + mod
+			}
+		}
+		var vals []string
+		for _, v := range fc.Values {
+			if len(v) < 3 {
+				continue
+			}
+			if noisyGenericPatterns[strings.ToLower(strings.TrimSpace(v))] {
+				continue
+			}
+			if isRegex {
+				if _, err := regexp.Compile(v); err != nil {
+					return nil, "invalid regex in selection: " + err.Error()
+				}
+				vals = append(vals, "(?:"+v+")")
+			} else {
+				vals = append(vals, regexp.QuoteMeta(v))
+			}
+		}
+		if len(vals) == 0 {
+			continue
+		}
+		if isAll {
+			for _, v := range vals {
+				out = append(out, "(?i)"+v)
+			}
+		} else {
+			out = append(out, "(?i)(?:"+strings.Join(vals, "|")+")")
+		}
+	}
+	if len(out) == 0 {
+		return nil, "no usable patterns (>= 3 chars)"
+	}
+	return out, ""
+}
+
+// compileSigmaCondition parses supported Sigma boolean expressions into MatchAll (AND) and Exclude (NOT) regex lists.
+func compileSigmaCondition(cond string, selections map[string][]sigmaFieldClause, selPatterns map[string][]string, selReasons map[string]string) (matchAll []string, exclude []string, skipReason string) {
+	terms, ok := splitTopLevelKeyword(cond, "and")
+	if !ok {
+		return nil, nil, "unbalanced parentheses in condition: " + cond
+	}
+	for _, term := range terms {
+		t := strings.TrimSpace(term)
+		if t == "" {
+			continue
+		}
+		negated := false
+		low := strings.ToLower(t)
+		if strings.HasPrefix(low, "not ") {
+			negated = true
+			t = strings.TrimSpace(t[4:])
+		}
+		t = stripOuterParens(t)
+		pats, isOrGroup, reason := evalPositiveTerm(t, selections, selPatterns, selReasons)
+		if reason != "" {
+			return nil, nil, reason
+		}
+		if negated {
+			if isOrGroup || len(pats) == 1 {
+				exclude = append(exclude, pats...)
+			} else {
+				return nil, nil, "unsupported negated multi-clause selection in condition: " + cond
+			}
+		} else {
+			if isOrGroup {
+				matchAll = append(matchAll, "(?:"+strings.Join(pats, "|")+")")
+			} else {
+				matchAll = append(matchAll, pats...)
+			}
+		}
+	}
+	if len(matchAll) == 0 {
+		return nil, nil, "condition has no positive selection: " + cond
+	}
+	return matchAll, exclude, ""
+}
+
+func evalPositiveTerm(term string, selections map[string][]sigmaFieldClause, selPatterns map[string][]string, selReasons map[string]string) (patterns []string, isOr bool, skipReason string) {
+	term = stripOuterParens(strings.TrimSpace(term))
+	low := strings.ToLower(term)
+	if strings.Contains(low, "not ") {
+		return nil, false, "unsupported nested negation in condition: " + term
+	}
+	if strings.HasPrefix(low, "1 of ") || strings.HasPrefix(low, "all of ") {
+		isOne := strings.HasPrefix(low, "1 of ")
+		target := strings.TrimSpace(term[5:])
+		if !isOne {
+			target = strings.TrimSpace(term[7:])
+		}
+		matched := matchSelectionNames(target, selections)
+		if len(matched) == 0 {
+			return nil, false, "condition quantifier matched no selections: " + term
+		}
+		if isOne {
+			var orAlts []string
+			for _, name := range matched {
+				ps := selPatterns[name]
+				if len(ps) == 0 {
+					return nil, false, "selection " + name + ": " + selReasons[name]
+				}
+				if len(ps) > 1 {
+					return nil, false, "unsupported multi-clause selection inside OR/1-of: " + name
+				}
+				orAlts = append(orAlts, ps[0])
+			}
+			return orAlts, true, ""
+		}
+		var allPats []string
+		for _, name := range matched {
+			ps := selPatterns[name]
+			if len(ps) == 0 {
+				return nil, false, "selection " + name + ": " + selReasons[name]
+			}
+			allPats = append(allPats, ps...)
+		}
+		return allPats, false, ""
+	}
+
+	orParts, ok := splitTopLevelKeyword(term, "or")
+	if !ok {
+		return nil, false, "unbalanced parentheses in condition: " + term
+	}
+	if len(orParts) > 1 {
+		var orAlts []string
+		for _, part := range orParts {
+			p := stripOuterParens(strings.TrimSpace(part))
+			if strings.Contains(strings.ToLower(p), " and ") {
+				return nil, false, "unsupported nested AND inside OR in condition: " + term
+			}
+			ps, subOr, reason := evalPositiveTerm(p, selections, selPatterns, selReasons)
+			if reason != "" {
+				return nil, false, reason
+			}
+			if subOr {
+				orAlts = append(orAlts, ps...)
+			} else if len(ps) == 1 {
+				orAlts = append(orAlts, ps[0])
+			} else {
+				return nil, false, "unsupported multi-clause selection inside OR: " + p
+			}
+		}
+		return orAlts, true, ""
+	}
+
+	if _, exists := selections[term]; !exists {
+		return nil, false, "unknown selection in condition: " + term
+	}
+	ps := selPatterns[term]
+	if len(ps) == 0 {
+		return nil, false, "selection " + term + ": " + selReasons[term]
+	}
+	return ps, false, ""
+}
+
+func matchSelectionNames(target string, selections map[string][]sigmaFieldClause) []string {
+	var names []string
+	for name := range selections {
+		if target == "them" {
+			names = append(names, name)
+			continue
+		}
+		if strings.HasSuffix(target, "*") {
+			pref := strings.TrimSuffix(target, "*")
+			if strings.HasPrefix(name, pref) {
+				names = append(names, name)
+			}
+			continue
+		}
+		if name == target {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func stripOuterParens(s string) string {
+	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
+		depth := 0
+		wrapsWhole := true
+		for i := 0; i < len(s); i++ {
+			if s[i] == '(' {
+				depth++
+			} else if s[i] == ')' {
+				depth--
+				if depth == 0 && i < len(s)-1 {
+					wrapsWhole = false
+					break
+				}
+			}
+		}
+		if !wrapsWhole || depth != 0 {
+			break
+		}
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return s
+}
+
+func splitTopLevelKeyword(s, kw string) ([]string, bool) {
+	var parts []string
+	depth := 0
+	low := strings.ToLower(s)
+	kwLen := len(kw)
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return nil, false
+			}
+		}
+		if depth == 0 && i+kwLen <= len(s) && low[i:i+kwLen] == kw {
+			leftOK := i == 0 || s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == ')'
+			rightOK := i+kwLen == len(s) || s[i+kwLen] == ' ' || s[i+kwLen] == '\t' || s[i+kwLen] == '('
+			if leftOK && rightOK {
+				parts = append(parts, strings.TrimSpace(s[start:i]))
+				start = i + kwLen
+				i += kwLen - 1
+			}
+		}
+	}
+	if depth != 0 {
+		return nil, false
+	}
+	parts = append(parts, strings.TrimSpace(s[start:]))
+	return parts, true
 }
 
 func sanitizeRuleID(s string) string {

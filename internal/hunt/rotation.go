@@ -37,25 +37,45 @@ func ipSubnet(raw string) string {
 	return p.String()
 }
 
-func widestDistinct(evs []WebEvent, keyFn func(WebEvent) string, windowSec int64) int {
-	best := 0
-	cnt := make(map[string]int)
+// qualifyingWindowIPs returns only the IPs that actually participate in a sliding window
+// of at most windowSec seconds meeting both minDistinctSubnets and minDistinctIPs.
+// Observations outside every qualifying window are never joined.
+func qualifyingWindowIPs(evs []WebEvent, windowSec int64, minSubnets, minIPs int) []string {
+	subnetCnt := make(map[string]int)
+	ipCnt := make(map[string]int)
+	qualifying := make(map[string]bool)
 	lo := 0
-	for _, e := range evs {
-		cnt[keyFn(e)]++
-		for e.TS-evs[lo].TS > windowSec {
-			k := keyFn(evs[lo])
-			cnt[k]--
-			if cnt[k] <= 0 {
-				delete(cnt, k)
+	for hi, e := range evs {
+		subnetCnt[ipSubnet(e.IP)]++
+		ipCnt[e.IP]++
+		for evs[hi].TS-evs[lo].TS > windowSec {
+			old := evs[lo]
+			sub := ipSubnet(old.IP)
+			subnetCnt[sub]--
+			if subnetCnt[sub] <= 0 {
+				delete(subnetCnt, sub)
+			}
+			ipCnt[old.IP]--
+			if ipCnt[old.IP] <= 0 {
+				delete(ipCnt, old.IP)
 			}
 			lo++
 		}
-		if len(cnt) > best {
-			best = len(cnt)
+		if len(subnetCnt) >= minSubnets && len(ipCnt) >= minIPs {
+			for ip := range ipCnt {
+				qualifying[ip] = true
+			}
 		}
 	}
-	return best
+	if len(qualifying) < minIPs {
+		return nil
+	}
+	out := make([]string, 0, len(qualifying))
+	for ip := range qualifying {
+		out = append(out, ip)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // DetectRotation joins rotating/relaying attacker IPs using Union-Find across shared session hashes,
@@ -106,7 +126,7 @@ func DetectRotation(events []WebEvent, minIPs int, windowSec, relayGapSec int64)
 		}
 	}
 
-	// 1. Shared session hash across >=3 /24 networks and >=minIPs addresses
+	// 1. Shared session hash across >=3 /24 networks and >=minIPs addresses within a qualifying window.
 	sessGroups := make(map[string][]WebEvent)
 	ja4Groups := make(map[string][]WebEvent)
 	for _, e := range evs {
@@ -118,20 +138,12 @@ func DetectRotation(events []WebEvent, minIPs int, windowSec, relayGapSec int64)
 		}
 	}
 	for _, g := range sessGroups {
-		uniq := make(map[string]bool)
-		for _, e := range g {
-			uniq[e.IP] = true
-		}
-		if len(uniq) >= minIPs && widestDistinct(g, func(e WebEvent) string { return ipSubnet(e.IP) }, windowSec) >= 3 {
-			ips := make([]string, 0, len(uniq))
-			for ip := range uniq {
-				ips = append(ips, ip)
-			}
+		if ips := qualifyingWindowIPs(g, windowSec, 3, minIPs); len(ips) >= minIPs {
 			join(ips, "shared_session_across_networks")
 		}
 	}
 
-	// 2. Shared JA4 fingerprint among error-heavy clients (>=5 reqs, >=50% 4xx/5xx)
+	// 2. Shared JA4 fingerprint among error-heavy clients (>=5 reqs, >=50% 4xx/5xx) within a qualifying window.
 	badIPs := make(map[string]bool)
 	for ip, list := range byIP {
 		if len(list) < 5 {
@@ -149,23 +161,18 @@ func DetectRotation(events []WebEvent, minIPs int, windowSec, relayGapSec int64)
 	}
 	for _, g := range ja4Groups {
 		var filtered []WebEvent
-		uniq := make(map[string]bool)
 		for _, e := range g {
 			if badIPs[e.IP] {
 				filtered = append(filtered, e)
-				uniq[e.IP] = true
 			}
 		}
-		if len(uniq) >= minIPs && widestDistinct(filtered, func(e WebEvent) string { return ipSubnet(e.IP) }, windowSec) >= minIPs {
-			ips := make([]string, 0, len(uniq))
-			for ip := range uniq {
-				ips = append(ips, ip)
-			}
+		if ips := qualifyingWindowIPs(filtered, windowSec, minIPs, minIPs); len(ips) >= minIPs {
 			join(ips, "shared_ja4_high_error_rotation")
 		}
 	}
 
-	// 3. Block-and-resume relay handoff: IP A ends on 403/429 and a fresh IP B with same session/JA4/UA starts within relayGapSec
+	// 3. Block-and-resume relay handoff: IP A ends on 403/429 and a fresh IP B from a different /24
+	// resumes within relayGapSec with matching Session or JA4 (never bare User-Agent alone).
 	type ipSpan struct {
 		ip          string
 		first, last WebEvent
@@ -189,10 +196,9 @@ func DetectRotation(events []WebEvent, minIPs int, windowSec, relayGapSec int64)
 			if ipSubnet(a.ip) == ipSubnet(b.ip) {
 				continue
 			}
-			sameSig := (a.last.Session != "" && a.last.Session == b.first.Session) ||
-				(a.last.JA4 != "" && a.last.JA4 == b.first.JA4) ||
-				(a.last.UA != "" && a.last.UA == b.first.UA)
-			if sameSig {
+			sameStrongSig := (a.last.Session != "" && a.last.Session == b.first.Session) ||
+				(a.last.JA4 != "" && a.last.JA4 == b.first.JA4)
+			if sameStrongSig {
 				join([]string{a.ip, b.ip}, "blocked_ip_relay_handoff")
 				break
 			}

@@ -31,21 +31,26 @@ import (
 var version = "1.0.0"
 
 type DaemonStatus struct {
-	Version           string   `json:"version"`
-	Host              string   `json:"host"`
-	PID               int      `json:"pid"`
-	StartedAt         string   `json:"started_at"`
-	UpdatedAt         string   `json:"updated_at"`
-	UptimeSeconds     int64    `json:"uptime_seconds"`
-	MemAllocMB        float64  `json:"mem_alloc_mb"`
-	MemSysMB          float64  `json:"mem_sys_mb"`
-	LinesScanned      int64    `json:"lines_scanned"`
-	AlertsEmitted     int64    `json:"alerts_emitted"`
-	AlertsDropped     int64    `json:"alerts_dropped"`
-	AlertsFailed      int64    `json:"alerts_failed"`
-	LoadedCustomRules int      `json:"loaded_custom_rules"`
-	WindowMapEntries  int      `json:"window_map_entries"`
-	ActiveSinks       []string `json:"active_sinks"`
+	Version            string                       `json:"version"`
+	Host               string                       `json:"host"`
+	PID                int                          `json:"pid"`
+	StartedAt          string                       `json:"started_at"`
+	UpdatedAt          string                       `json:"updated_at"`
+	UptimeSeconds      int64                        `json:"uptime_seconds"`
+	MemAllocMB         float64                      `json:"mem_alloc_mb"`
+	MemSysMB           float64                      `json:"mem_sys_mb"`
+	LinesScanned       int64                        `json:"lines_scanned"`
+	OversizedLogLines  int64                        `json:"oversized_log_lines"`
+	AlertsEmitted      int64                        `json:"alerts_emitted"`
+	AlertsDelivered    int64                        `json:"alerts_delivered"`
+	AlertsDropped      int64                        `json:"alerts_dropped"`
+	AlertsFailed       int64                        `json:"alerts_failed"`
+	LoadedCustomRules  int                          `json:"loaded_custom_rules"`
+	RemoteBundleLoaded bool                         `json:"remote_bundle_loaded"`
+	RemoteBundleError  string                       `json:"remote_bundle_error,omitempty"`
+	WindowMapEntries   int                          `json:"window_map_entries"`
+	ActiveSinks        []string                     `json:"active_sinks"`
+	SensorHealth       ebpfmon.SensorHealthSnapshot `json:"sensor_health"`
 }
 
 func main() {
@@ -96,8 +101,8 @@ Usage:
   watchd sync-feeds   -out <rules.d/threatdefence.json> [-base-url <url>]
   watchd import-sigma -in <sigma.yml|dir> -out <rules.d/sigma.json>
   watchd gen-decoy    [-out <path/.env.backup>]
-  watchd scan       -file <path> [-stdin] -type <http_json|nginx_access|sql_errorlog|audit_delim|audit_csv|mysql_slow|smtp|ssh_auth> [-config <path>] [-rules <dir>] [-notify]
-  watchd hunt       -indicators <json|csv> [-json] [-ward-signals <jsonl>] <path...>
+  watchd scan       -file <path> [-stdin] -type <http_json|nginx_access|sql_errorlog|audit_delim|audit_csv|mysql_slow|smtp|ssh_auth|syslog> [-config <path>] [-rules <dir>] [-notify]
+  watchd hunt       [-indicators <json|csv>] [-rotation <jsonl>] [-llm-gateway <jsonl>] [-scorecard] [-json] [-ward-signals <jsonl>] [path...]
   watchd validate   -config <path> [-rules <dir>]
   watchd test-alert -config <path> [-severity <P0|P1|P2>]
   watchd reload     [-config <path>] [-pidfile <path>]
@@ -219,6 +224,14 @@ func cmdRun(args []string) {
 	}
 
 	startedAt := time.Now().UTC()
+	sensorHealth := ebpfmon.NewHealthRegistry(cfg.HostMonitor.Enabled && cfg.HostMonitor.EnableEBPF)
+	iocReloadCh := make(chan struct{}, 1)
+	eng.SetIOCReloadHook(func() {
+		select {
+		case iocReloadCh <- struct{}{}:
+		default:
+		}
+	})
 
 	wg.Add(2)
 	go func() { defer wg.Done(); eng.StartSweeper(ctx) }()
@@ -231,22 +244,28 @@ func cmdRun(args []string) {
 			writeStatus := func() {
 				var ms runtime.MemStats
 				runtime.ReadMemStats(&ms)
+				remoteOK, remoteErr := eng.RemoteBundleStatus()
 				st := DaemonStatus{
-					Version:           version,
-					Host:              cfg.HostName,
-					PID:               myPID,
-					StartedAt:         startedAt.Format(time.RFC3339),
-					UpdatedAt:         time.Now().UTC().Format(time.RFC3339),
-					UptimeSeconds:     int64(time.Since(startedAt).Seconds()),
-					MemAllocMB:        float64(ms.Alloc) / (1024 * 1024),
-					MemSysMB:          float64(ms.Sys) / (1024 * 1024),
-					LinesScanned:      eng.LinesScanned() + dbm.LinesScanned(),
-					AlertsEmitted:     disp.TotalCount(),
-					AlertsDropped:     disp.DroppedCount(),
-					AlertsFailed:      disp.FailedCount(),
-					LoadedCustomRules: eng.LoadedCustomRules(),
-					WindowMapEntries:  eng.WindowMapSizes(),
-					ActiveSinks:       disp.SinkNames(),
+					Version:            version,
+					Host:               cfg.HostName,
+					PID:                myPID,
+					StartedAt:          startedAt.Format(time.RFC3339),
+					UpdatedAt:          time.Now().UTC().Format(time.RFC3339),
+					UptimeSeconds:      int64(time.Since(startedAt).Seconds()),
+					MemAllocMB:         float64(ms.Alloc) / (1024 * 1024),
+					MemSysMB:           float64(ms.Sys) / (1024 * 1024),
+					LinesScanned:       eng.LinesScanned() + dbm.LinesScanned(),
+					OversizedLogLines:  tailer.OversizedLinesCount(),
+					AlertsEmitted:      disp.TotalCount(),
+					AlertsDelivered:    disp.DeliveredCount(),
+					AlertsDropped:      disp.DroppedCount(),
+					AlertsFailed:       disp.FailedCount(),
+					LoadedCustomRules:  eng.LoadedCustomRules(),
+					RemoteBundleLoaded: remoteOK,
+					RemoteBundleError:  remoteErr,
+					WindowMapEntries:   eng.WindowMapSizes(),
+					ActiveSinks:        disp.SinkNames(),
+					SensorHealth:       sensorHealth.Snapshot(),
 				}
 				if b, err := json.MarshalIndent(st, "", "  "); err == nil {
 					_ = writeFileAtomic(cfg.StatusFile, b, 0640)
@@ -268,7 +287,11 @@ func cmdRun(args []string) {
 
 	for _, inp := range cfg.LogInputs {
 		in := inp
-		handler := routeHandler(in.Type, eng, dbm)
+		handler, err := routeHandler(in.Type, eng, dbm)
+		if err != nil {
+			disp.Close()
+			log.Fatalf("invalid log_input %q: %v", in.Path, err)
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -294,7 +317,12 @@ func cmdRun(args []string) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if err := ebpfmon.Run(ctx, hm); err != nil && !cfg.Alert.Silent {
+				opts := ebpfmon.RunOptions{
+					IOCProvider: eng.AllAttackerIPs,
+					IOCReloadCh: iocReloadCh,
+					Health:      sensorHealth,
+				}
+				if err := ebpfmon.RunWithOptions(ctx, hm, opts); err != nil && !cfg.Alert.Silent {
 					log.Printf("watchd ebpfmon unavailable (%v); continuing with /proc polling", err)
 				}
 			}()
@@ -313,6 +341,7 @@ func cmdRun(args []string) {
 					Timestamp:     time.Now().UTC().Format(time.RFC3339),
 					UptimeSeconds: int64(time.Since(startedAt).Seconds()),
 					AlertsEmitted: disp.TotalCount(),
+					SensorHealth:  sensorHealth.Snapshot(),
 				}
 			})
 		}()
@@ -361,13 +390,21 @@ func cmdScan(args []string) {
 		cfg.Alert.Sinks = config.AlertSinksCfg{}
 	}
 
+	if !config.IsValidLogType(*logType) {
+		fmt.Fprintf(os.Stderr, "unknown scan -type %q\n", *logType)
+		os.Exit(1)
+	}
 	disp, err := alert.NewDispatcher(cfg.Alert, cfg.HostName)
 	if err != nil {
 		log.Fatalf("failed to init alert dispatcher: %v", err)
 	}
 	eng := rules.New(cfg, disp)
 	dbm := dbmon.New(cfg.DBMonitor, disp)
-	handler := routeHandler(*logType, eng, dbm)
+	handler, err := routeHandler(*logType, eng, dbm)
+	if err != nil {
+		disp.Close()
+		log.Fatalf("invalid scan type: %v", err)
+	}
 
 	if *useStdin {
 		sc := bufio.NewScanner(os.Stdin)
@@ -418,6 +455,10 @@ func cmdTestAlert(args []string) {
 	sev := fs.String("severity", "P1", "Severity to test: P0, P1, P2")
 	_ = fs.Parse(args)
 
+	if !config.IsValidSeverity(*sev) {
+		fmt.Fprintf(os.Stderr, "invalid -severity %q (want P0, P1, or P2)\n", *sev)
+		os.Exit(1)
+	}
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		log.Fatalf("failed to load config: %v", err)
@@ -430,19 +471,33 @@ func cmdTestAlert(args []string) {
 	if err != nil {
 		log.Fatalf("failed to init alert dispatcher: %v", err)
 	}
+	registered := disp.SinkNames()
+	targeted := disp.ResolveSinkNames(*sev)
 	disp.Emit(alert.Event{
 		RuleID:   "TEST-ALERT",
 		Severity: *sev,
 		Title:    "Synthetic Test Alert from watchd CLI",
-		Details:  fmt.Sprintf("Testing configured alert sinks %v on host %s (v%s)", disp.SinkNames(), cfg.HostName, version),
+		Details:  fmt.Sprintf("Testing configured alert sinks %v on host %s (v%s)", targeted, cfg.HostName, version),
 		DedupKey: "cli-test",
 	})
 	disp.Close()
-	if disp.FailedCount() > 0 {
-		fmt.Fprintf(os.Stderr, "Test alert had %d delivery failure(s) across sinks %v\n", disp.FailedCount(), disp.SinkNames())
+
+	stats := disp.SinkStats()
+	for _, name := range registered {
+		st := stats[name]
+		fmt.Fprintf(os.Stderr, "sink=%s attempted=%d delivered=%d skipped=%d dropped=%d failed=%d\n",
+			name, st.Attempted, st.Delivered, st.Skipped, st.Dropped, st.Failed)
+	}
+	if len(registered) > 0 && len(targeted) == 0 {
+		fmt.Fprintf(os.Stderr, "Test alert selected 0 sinks for severity %s (registered sinks: %v); check alert.routes\n", *sev, registered)
 		os.Exit(1)
 	}
-	fmt.Fprintf(os.Stderr, "Test alert dispatched to sinks: %v\n", disp.SinkNames())
+	if disp.FailedCount() > 0 || disp.DroppedCount() > 0 {
+		fmt.Fprintf(os.Stderr, "Test alert failed: delivered=%d dropped=%d failed=%d across targeted sinks %v\n",
+			disp.DeliveredCount(), disp.DroppedCount(), disp.FailedCount(), targeted)
+		os.Exit(1)
+	}
+	fmt.Fprintf(os.Stderr, "Test alert delivered to %d/%d targeted sink(s): %v\n", disp.DeliveredCount(), len(targeted), targeted)
 }
 
 func cmdReload(args []string) {
@@ -497,12 +552,98 @@ func cmdStatus(args []string) {
 func cmdHunt(args []string) {
 	fs := flag.NewFlagSet("hunt", flag.ExitOnError)
 	indPath := fs.String("indicators", "", "Path to IOC indicators.json or indicators.csv")
+	rotPath := fs.String("rotation", "", "Optional JSONL file of WebEvent records for IP-rotation correlation")
+	gwPath := fs.String("llm-gateway", "", "Optional LLM gateway JSONL log file for agentic tool/marker hunting")
+	runScorecard := fs.Bool("scorecard", false, "Run the built-in synthetic emulation scorecard")
 	asJSON := fs.Bool("json", false, "Emit machine-readable JSON report")
 	wardSignals := fs.String("ward-signals", "", "Optional structured signals JSONL path to emit PRIMARY hits")
 	_ = fs.Parse(args)
 
+	if *runScorecard {
+		sc := hunt.RunEmulationScorecard()
+		if *asJSON {
+			b, _ := json.MarshalIndent(sc, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("watchd hunt scorecard: all_caught=%v session=%v ja4=%v relay=%v gateway=%v benign_fp=%d\n",
+				sc.AllCaught, sc.SessionDetectorCaught, sc.JA4DetectorCaught, sc.RelayDetectorCaught, sc.GatewayDetectorCaught, sc.BenignSharedInfraFP)
+		}
+		if !sc.AllCaught {
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *rotPath != "" {
+		f, err := os.Open(*rotPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to open rotation input: %v\n", err)
+			os.Exit(2)
+		}
+		defer f.Close()
+		var evs []hunt.WebEvent
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), tailer.MaxLineBytes)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			var ev hunt.WebEvent
+			if err := json.Unmarshal([]byte(line), &ev); err == nil && ev.IP != "" {
+				evs = append(evs, ev)
+			}
+		}
+		if err := sc.Err(); err != nil {
+			fmt.Fprintf(os.Stderr, "rotation input read error: %v\n", err)
+			os.Exit(2)
+		}
+		camps := hunt.DetectRotation(evs, 4, 3600, 600)
+		if *asJSON {
+			b, _ := json.MarshalIndent(camps, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("watchd hunt rotation: events=%d campaigns=%d\n", len(evs), len(camps))
+			for _, c := range camps {
+				fmt.Printf("  CAMPAIGN ips=%v reasons=%v\n", c.IPs, c.Reasons)
+			}
+		}
+		if len(camps) > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *gwPath != "" {
+		f, err := os.Open(*gwPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to open llm-gateway input: %v\n", err)
+			os.Exit(2)
+		}
+		defer f.Close()
+		gwRep := hunt.HuntLLMGateway(f)
+		if *asJSON {
+			b, _ := json.MarshalIndent(gwRep, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("watchd hunt llm-gateway: lines=%d invalid=%d hits=%d scan_error=%q\n",
+				gwRep.LinesRead, gwRep.InvalidLines, len(gwRep.Hits), gwRep.ScanError)
+			for _, h := range gwRep.Hits {
+				fmt.Printf("  LINE %-6d %-6s signals=%v identity=%v\n", h.Line, h.Level, h.Signals, h.Identity)
+			}
+		}
+		if gwRep.ScanError != "" {
+			os.Exit(3)
+		}
+		if len(gwRep.Hits) > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+
 	if *indPath == "" || fs.NArg() == 0 {
 		fmt.Fprintln(os.Stderr, "usage: watchd hunt -indicators <json|csv> [-json] [-ward-signals <jsonl>] <path...>")
+		fmt.Fprintln(os.Stderr, "   or: watchd hunt -rotation <jsonl> | -llm-gateway <jsonl> | -scorecard [-json]")
 		os.Exit(2)
 	}
 	inds, err := hunt.LoadIndicators(*indPath)
@@ -512,19 +653,22 @@ func cmdHunt(args []string) {
 	}
 	rep := hunt.Run(fs.Args(), inds)
 
+	var wardErrs []string
 	if *wardSignals != "" && rep.PrimaryHits > 0 {
 		sink := alert.NewWardSink(config.WardSinkCfg{SignalsFile: *wardSignals})
 		for _, h := range rep.Hits {
 			if h.Classification != "PRIMARY" {
 				continue
 			}
-			_ = sink.Send(context.Background(), alert.Event{
+			if err := sink.Send(context.Background(), alert.Event{
 				RuleID:   "HUNT-IOC-PRIMARY",
 				Severity: "P0",
 				Verdict:  "CONFIRMED_HOSTILE",
 				Title:    fmt.Sprintf("Offline IOC PRIMARY hit (%s x%d in %s)", h.Indicator, h.Count, h.File),
 				Meta:     map[string]string{"asset": h.File, "ip": h.Indicator},
-			})
+			}); err != nil {
+				wardErrs = append(wardErrs, err.Error())
+			}
 		}
 	}
 
@@ -542,29 +686,37 @@ func cmdHunt(args []string) {
 			fmt.Printf("  NOT_READ      %s\n", nr)
 		}
 	}
+	if len(wardErrs) > 0 {
+		fmt.Fprintf(os.Stderr, "ward-signals delivery error(s): %s\n", strings.Join(wardErrs, "; "))
+		if rep.ExitCode == 0 {
+			rep.ExitCode = 3
+		}
+	}
 	os.Exit(rep.ExitCode)
 }
 
-func routeHandler(logType string, eng *rules.Engine, dbm *dbmon.Monitor) func(string) {
-	switch logType {
+func routeHandler(logType string, eng *rules.Engine, dbm *dbmon.Monitor) (func(string), error) {
+	switch strings.TrimSpace(logType) {
+	case "http_json":
+		return eng.ProcessHTTPJSONLine, nil
 	case "nginx_access":
-		return eng.ProcessNginxAccessLine
+		return eng.ProcessNginxAccessLine, nil
 	case "sql_errorlog":
-		return eng.ProcessSQLErrorLogLine
+		return eng.ProcessSQLErrorLogLine, nil
 	case "audit_delim":
-		return eng.ProcessAuditDelimLine
+		return eng.ProcessAuditDelimLine, nil
 	case "audit_csv":
-		return eng.ProcessAuditCSVLine
+		return eng.ProcessAuditCSVLine, nil
 	case "mysql_slow":
-		return dbm.ProcessSlowLogLine
+		return dbm.ProcessSlowLogLine, nil
 	case "smtp":
-		return eng.ProcessSMTPLine
+		return eng.ProcessSMTPLine, nil
 	case "ssh_auth":
-		return eng.ProcessSSHAuthLine
+		return eng.ProcessSSHAuthLine, nil
 	case "syslog":
-		return eng.ProcessSyslogLine
+		return eng.ProcessSyslogLine, nil
 	default:
-		return eng.ProcessHTTPJSONLine
+		return nil, fmt.Errorf("unknown log type %q", logType)
 	}
 }
 

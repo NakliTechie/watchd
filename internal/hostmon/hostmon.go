@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/atrium-solutions/watchd/internal/alert"
@@ -29,6 +30,8 @@ type Monitor struct {
 	integ                *IntegrityState
 	rogueSSHRe           []*regexp.Regexp
 	rogueFileRe          []*regexp.Regexp
+	unreadableFiles      atomic.Int64
+	unknownDirConns      atomic.Int64
 }
 
 func New(cfg config.HostMonitorCfg, allowedExtIPs []string, disp *alert.Dispatcher) *Monitor {
@@ -55,6 +58,59 @@ func New(cfg config.HostMonitorCfg, allowedExtIPs []string, disp *alert.Dispatch
 		}
 	}
 	return m
+}
+
+func (m *Monitor) UnreadableFilesCount() int64 {
+	return m.unreadableFiles.Load()
+}
+
+func (m *Monitor) UnknownDirConnsCount() int64 {
+	return m.unknownDirConns.Load()
+}
+
+// DispatchEBPFExec routes a kernel sys_enter_execve event through the same hostmon feature
+// toggles used by /proc polling, ensuring config parity between polling and eBPF paths.
+func (m *Monitor) DispatchEBPFExec(pid, comm, parentComm, filename, cmdline string) {
+	if m.cfg.WatchAgenticProcs || m.cfg.WatchLocalLLMServers {
+		if m.cfg.WatchAgenticProcs {
+			m.EvaluateAgenticProcess(pid, comm, cmdline, "")
+		} else if m.cfg.WatchLocalLLMServers {
+			m.evaluateLocalLLMOnly(pid, comm, cmdline)
+		}
+		m.EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdline)
+	}
+	if m.cfg.WatchCloudExfil {
+		m.EvaluateCloudExfilProcess(pid, comm, cmdline, filename, "")
+	}
+	if m.cfg.WatchKernelNetForwarding {
+		m.EvaluateKernelNetCmd(pid, comm, cmdline)
+	}
+}
+
+// DispatchEBPFConnect routes a kernel sys_enter_connect event through hostmon feature toggles.
+func (m *Monitor) DispatchEBPFConnect(pid, comm, remIP string, remPort int, now time.Time) {
+	if m.cfg.WatchAgenticProcs || m.cfg.WatchCloudMetadata || m.cfg.WatchExternalTCP {
+		m.EvaluateOutboundConnectWithOutcome(pid, comm, remIP, remPort, now, "attempted")
+	}
+}
+
+// DispatchEBPFKernelEvent routes a low-frequency kernel syscall or LSM event through hostmon feature toggles.
+func (m *Monitor) DispatchEBPFKernelEvent(kind uint32, pid, comm string, arg0, arg1 uint32, now time.Time) {
+	switch kind {
+	case 3, 4, 5, 6, 8, 9: // finit_module, bpf, ptrace, raw_socket, lsm_ptrace, lsm_file_open
+		if m.cfg.WatchAgenticProcs || m.cfg.WatchLocalLLMServers || m.cfg.WatchKernelNetForwarding || m.cfg.WatchSystemFIM {
+			m.EvaluateKernelEvent(kind, pid, comm, arg0, arg1)
+		}
+	case 7: // cgroup_skb/egress IOC match
+		if m.cfg.WatchExternalTCP || m.cfg.WatchAgenticProcs {
+			m.EvaluateKernelEvent(kind, pid, comm, arg0, arg1)
+		}
+	case 10: // lsm/socket_connect
+		if m.cfg.WatchExternalTCP || m.cfg.WatchAgenticProcs || m.cfg.WatchCloudMetadata {
+			ip := fmt.Sprintf("%d.%d.%d.%d", byte(arg0), byte(arg0>>8), byte(arg0>>16), byte(arg0>>24))
+			m.EvaluateOutboundConnectWithOutcome(pid, comm, ip, int(arg1), now, "attempted")
+		}
+	}
 }
 
 func (m *Monitor) Run(ctx context.Context) {
@@ -198,8 +254,25 @@ func (m *Monitor) pollProcNetTCP(now time.Time) {
 }
 
 // EvaluateProcNetTCP parses Linux /proc/net/tcp for ESTABLISHED (state 01) outbound public IPs.
+// It first indexes TCP_LISTEN (state 0A) local ports so inbound connections to local services are
+// never misclassified as outbound, and skips non-ephemeral local ports (< 32768) when direction
+// cannot be confirmed (recording them as unknown-direction rather than outbound).
 func (m *Monitor) EvaluateProcNetTCP(content string, now time.Time) {
 	cutoff := now.Add(-5 * time.Minute)
+	lines := strings.Split(content, "\n")
+
+	// First pass: collect local listening ports (state 0A = TCP_LISTEN).
+	listenPorts := make(map[int]bool)
+	for _, line := range lines {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[3] != "0A" {
+			continue
+		}
+		if _, localPort, ok := parseHexAddr(f[1]); ok && localPort > 0 {
+			listenPorts[localPort] = true
+		}
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -209,13 +282,24 @@ func (m *Monitor) EvaluateProcNetTCP(content string, now time.Time) {
 		}
 	}
 
-	for _, line := range strings.Split(content, "\n") {
+	for _, line := range lines {
 		f := strings.Fields(line)
 		if len(f) < 4 || f[3] != "01" {
 			continue
 		}
-		remIP, remPort, ok := parseHexAddr(f[2])
-		if !ok || isPrivateOrLoopback(remIP) || m.allowedExt[remIP] {
+		_, localPort, okLocal := parseHexAddr(f[1])
+		remIP, remPort, okRem := parseHexAddr(f[2])
+		if !okLocal || !okRem || isPrivateOrLoopback(remIP) || m.allowedExt[remIP] {
+			continue
+		}
+		// Inbound connection to a local listening socket: not outbound.
+		if listenPorts[localPort] {
+			continue
+		}
+		// Without a listening-socket match or kernel connect event, low/registered local ports
+		// (< 32768, e.g. 80, 443, 22, 3306, 5432, 8080) have ambiguous/inbound direction.
+		if localPort < 32768 {
+			m.unknownDirConns.Add(1)
 			continue
 		}
 		m.seenExtRecent[remIP] = now
@@ -224,8 +308,9 @@ func (m *Monitor) EvaluateProcNetTCP(content string, now time.Time) {
 				RuleID:   "HOST-02",
 				Severity: "P0",
 				Title:    "Unexpected External Outbound TCP Connection",
-				Details:  fmt.Sprintf("ESTABLISHED connection to unallowlisted public IP %s:%d", remIP, remPort),
+				Details:  fmt.Sprintf("ESTABLISHED connection from ephemeral local port %d to unallowlisted public IP %s:%d", localPort, remIP, remPort),
 				DedupKey: remIP,
+				Meta:     map[string]string{"ip": remIP, "direction": "likely_outbound"},
 			})
 		}
 	}

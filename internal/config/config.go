@@ -5,7 +5,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/netip"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -212,6 +216,30 @@ var validLogTypes = map[string]bool{
 	"syslog":       true,
 }
 
+var validSinkNames = map[string]bool{
+	"slack": true,
+	"email": true,
+	"sms":   true,
+	"gcp":   true,
+	"aws":   true,
+	"ward":  true,
+}
+
+// IsValidLogType reports whether t is a recognized watchd log input type.
+func IsValidLogType(t string) bool {
+	return validLogTypes[strings.TrimSpace(t)]
+}
+
+// IsValidSeverity reports whether s is a valid watchd alert severity (P0, P1, P2).
+func IsValidSeverity(s string) bool {
+	return s == "P0" || s == "P1" || s == "P2"
+}
+
+// IsValidSinkName reports whether name is a recognized built-in alert sink name.
+func IsValidSinkName(name string) bool {
+	return validSinkNames[strings.TrimSpace(name)]
+}
+
 func Default() *Config {
 	hn, _ := os.Hostname()
 	return &Config{
@@ -356,6 +384,13 @@ func Load(path string) (*Config, error) {
 	if err := dec.Decode(cfg); err != nil {
 		return nil, err
 	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("config %q contains unexpected trailing JSON content", path)
+		}
+		return nil, fmt.Errorf("config %q trailing content error: %w", path, err)
+	}
 	if cfg.HostName == "" {
 		cfg.HostName, _ = os.Hostname()
 	}
@@ -378,17 +413,75 @@ func Load(path string) (*Config, error) {
 // Validate checks semantic constraints on loaded configuration.
 func (c *Config) Validate() error {
 	for _, inp := range c.LogInputs {
-		if !validLogTypes[inp.Type] {
+		if !IsValidLogType(inp.Type) {
 			return fmt.Errorf("unknown log_inputs type %q for path %q", inp.Type, inp.Path)
 		}
 	}
 	if c.CheckLBVia && strings.TrimSpace(c.ExpectedViaHeader) == "" {
 		return fmt.Errorf("check_lb_via is enabled but expected_via_header is empty")
 	}
-	switch c.Alert.MinSeverity {
-	case "", "P0", "P1", "P2":
-	default:
+	if c.Alert.MinSeverity != "" && !IsValidSeverity(c.Alert.MinSeverity) {
 		return fmt.Errorf("invalid alert.min_severity %q (want P0, P1, or P2)", c.Alert.MinSeverity)
+	}
+	for sev, sinks := range c.Alert.Routes {
+		if !IsValidSeverity(sev) {
+			return fmt.Errorf("invalid alert.routes severity key %q (want P0, P1, or P2)", sev)
+		}
+		for _, name := range sinks {
+			if !IsValidSinkName(name) {
+				return fmt.Errorf("unknown sink %q in alert.routes[%s]", name, sev)
+			}
+		}
+	}
+	for _, lb := range c.TrustedLBIPs {
+		s := strings.TrimSpace(lb)
+		if s == "" {
+			continue
+		}
+		if _, err := netip.ParseAddr(s); err != nil {
+			if _, pErr := netip.ParsePrefix(s); pErr != nil {
+				return fmt.Errorf("invalid trusted_lb_ips entry %q: must be IP or CIDR", lb)
+			}
+		}
+	}
+	for _, rawIP := range c.Allowlist.IPs {
+		s := strings.TrimSpace(rawIP)
+		if s != "" && net.ParseIP(s) == nil {
+			return fmt.Errorf("invalid allowlist.ips entry %q", rawIP)
+		}
+	}
+	for _, rawIP := range c.Allowlist.OutboundExtIPs {
+		s := strings.TrimSpace(rawIP)
+		if s != "" && net.ParseIP(s) == nil {
+			return fmt.Errorf("invalid allowlist.allowed_outbound_external_ips entry %q", rawIP)
+		}
+	}
+	for _, cidr := range c.Allowlist.CIDRs {
+		s := strings.TrimSpace(cidr)
+		if s == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(s); err != nil {
+			return fmt.Errorf("invalid allowlist.cidrs entry %q: %w", cidr, err)
+		}
+	}
+	for _, pat := range c.IOCs.CampaignPatterns {
+		if _, err := regexp.Compile(pat); err != nil {
+			return fmt.Errorf("invalid iocs.campaign_patterns regex %q: %w", pat, err)
+		}
+	}
+	for _, pat := range c.HostMonitor.RogueSSHPatterns {
+		if _, err := regexp.Compile(pat); err != nil {
+			return fmt.Errorf("invalid host_monitor.rogue_ssh_patterns regex %q: %w", pat, err)
+		}
+	}
+	for _, pat := range c.HostMonitor.RogueFilePatterns {
+		if _, err := regexp.Compile(pat); err != nil {
+			return fmt.Errorf("invalid host_monitor.rogue_file_patterns regex %q: %w", pat, err)
+		}
+	}
+	if c.Thresholds.MaxWindowMapEntries < 0 {
+		return fmt.Errorf("invalid thresholds.max_window_map_entries %d: must be >= 0", c.Thresholds.MaxWindowMapEntries)
 	}
 	return nil
 }

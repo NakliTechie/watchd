@@ -27,6 +27,7 @@ type HeartbeatPayload struct {
 	Timestamp     string `json:"ts"`
 	UptimeSeconds int64  `json:"uptime_s"`
 	AlertsEmitted int64  `json:"alerts_emitted"`
+	SensorHealth  any    `json:"sensor_health,omitempty"`
 }
 
 // HeartbeatSender pushes periodic heartbeats to a user-configured external endpoint.
@@ -191,12 +192,13 @@ func EmitShutdownTamper(cfg config.SelfDefenseCfg, disp *alert.Dispatcher, reaso
 
 // ConfigIntegrityWatcher hashes watchd's own config file and rules.d JSON files and fires WATCHD-TAMPER on unexpected edits.
 type ConfigIntegrityWatcher struct {
-	cfg      config.SelfDefenseCfg
-	cfgPath  string
-	rulesDir string
-	disp     *alert.Dispatcher
-	mu       sync.Mutex
-	baseline map[string]string
+	cfg        config.SelfDefenseCfg
+	cfgPath    string
+	rulesDir   string
+	disp       *alert.Dispatcher
+	mu         sync.Mutex
+	baseline   map[string]string
+	unreadable int64
 }
 
 func NewConfigIntegrityWatcher(cfg config.SelfDefenseCfg, cfgPath, rulesDir string, disp *alert.Dispatcher) *ConfigIntegrityWatcher {
@@ -206,15 +208,24 @@ func NewConfigIntegrityWatcher(cfg config.SelfDefenseCfg, cfgPath, rulesDir stri
 		rulesDir: rulesDir,
 		disp:     disp,
 	}
-	w.baseline = w.snapshot()
+	w.baseline, _ = w.snapshot()
 	return w
 }
 
-func (w *ConfigIntegrityWatcher) snapshot() map[string]string {
-	out := make(map[string]string)
+func (w *ConfigIntegrityWatcher) UnreadableCount() int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.unreadable
+}
+
+func (w *ConfigIntegrityWatcher) snapshot() (present map[string]string, unreadable map[string]bool) {
+	present = make(map[string]string)
+	unreadable = make(map[string]bool)
 	if w.cfgPath != "" {
 		if h, err := hashRegularFileSHA256(w.cfgPath); err == nil {
-			out[w.cfgPath] = h
+			present[w.cfgPath] = h
+		} else if !os.IsNotExist(err) {
+			unreadable[w.cfgPath] = true
 		}
 	}
 	if w.rulesDir != "" {
@@ -225,43 +236,61 @@ func (w *ConfigIntegrityWatcher) snapshot() map[string]string {
 				}
 				full := filepath.Join(w.rulesDir, e.Name())
 				if h, err := hashRegularFileSHA256(full); err == nil {
-					out[full] = h
+					present[full] = h
+				} else if !os.IsNotExist(err) {
+					unreadable[full] = true
 				}
 			}
+		} else if !os.IsNotExist(err) {
+			unreadable[w.rulesDir] = true
 		}
 	}
-	return out
+	return present, unreadable
 }
 
-// CheckOnce compares current hashes against the baseline and emits P0 WATCHD-TAMPER on any modification or deletion.
+// CheckOnce compares current hashes against the baseline and emits P0 WATCHD-TAMPER on any
+// confirmed modification, addition, or deletion. Transient read failures retain the prior trusted
+// digest instead of emitting false deletion/recreation alerts.
 func (w *ConfigIntegrityWatcher) CheckOnce() {
 	if !w.cfg.WatchConfigIntegrity || MaintenanceActive(w.cfg) {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	cur := w.snapshot()
+	cur, unreadable := w.snapshot()
+	next := make(map[string]string, len(cur))
+	for k, v := range cur {
+		next[k] = v
+	}
+
 	for path, prevHash := range w.baseline {
-		newHash, ok := cur[path]
-		if !ok {
-			w.disp.Emit(alert.Event{
-				RuleID:   "WATCHD-TAMPER",
-				Severity: "P0",
-				Title:    "watchd Config or Rules File Deleted",
-				Details:  fmt.Sprintf("path=%s prev_sha256=%s", path, prevHash),
-				DedupKey: "tamper-del|" + path,
-				Meta:     map[string]string{"asset": "file:" + path},
-			})
-		} else if newHash != prevHash {
-			w.disp.Emit(alert.Event{
-				RuleID:   "WATCHD-TAMPER",
-				Severity: "P0",
-				Title:    "watchd Config or Rules File Modified on Disk",
-				Details:  fmt.Sprintf("path=%s prev_sha256=%s new_sha256=%s", path, prevHash, newHash),
-				DedupKey: "tamper-mod|" + path + "|" + newHash,
-				Meta:     map[string]string{"asset": "file:" + path},
-			})
+		if newHash, ok := cur[path]; ok {
+			if newHash != prevHash {
+				w.disp.Emit(alert.Event{
+					RuleID:   "WATCHD-TAMPER",
+					Severity: "P0",
+					Title:    "watchd Config or Rules File Modified on Disk",
+					Details:  fmt.Sprintf("path=%s prev_sha256=%s new_sha256=%s", path, prevHash, newHash),
+					DedupKey: "tamper-mod|" + path + "|" + newHash,
+					Meta:     map[string]string{"asset": "file:" + path},
+				})
+			}
+			continue
 		}
+		// Path not in cur: distinguish confirmed-absent vs transient unreadable.
+		if unreadable[path] || unreadable[filepath.Dir(path)] || classifyMissingFile(path) == fileStateUnreadable {
+			w.unreadable++
+			next[path] = prevHash
+			continue
+		}
+		w.disp.Emit(alert.Event{
+			RuleID:   "WATCHD-TAMPER",
+			Severity: "P0",
+			Title:    "watchd Config or Rules File Deleted",
+			Details:  fmt.Sprintf("path=%s prev_sha256=%s", path, prevHash),
+			DedupKey: "tamper-del|" + path,
+			Meta:     map[string]string{"asset": "file:" + path},
+		})
 	}
 	for path, newHash := range cur {
 		if _, seen := w.baseline[path]; !seen {
@@ -275,7 +304,7 @@ func (w *ConfigIntegrityWatcher) CheckOnce() {
 			})
 		}
 	}
-	w.baseline = cur
+	w.baseline = next
 }
 
 func (w *ConfigIntegrityWatcher) Run(ctx context.Context, interval time.Duration) {

@@ -51,8 +51,8 @@ func buildToolManifest() ToolManifest {
 			},
 			{
 				Name:         "hunt",
-				Summary:      "Offline IOC hunt across logs, .gz, and .zip archives with IP-rotation correlation",
-				Flags:        []string{"-indicators", "-json", "-ward-signals"},
+				Summary:      "Offline IOC hunt across logs, .gz, and .zip archives with IP-rotation, LLM-gateway, and scorecard analyses",
+				Flags:        []string{"-indicators", "-rotation", "-llm-gateway", "-scorecard", "-json", "-ward-signals"},
 				MutatesState: false,
 				RequiresRoot: false,
 				Delegable:    true,

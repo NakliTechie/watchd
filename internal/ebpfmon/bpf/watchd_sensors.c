@@ -37,6 +37,8 @@ typedef signed long long __s64;
 #define EVENT_RAW_SOCKET 6
 #define EVENT_IOC_EGRESS 7
 #define EVENT_LSM_PTRACE 8
+#define EVENT_LSM_FILE_OPEN 9
+#define EVENT_LSM_SOCKET_CONNECT 10
 
 #define COMM_LEN 16
 #define PATH_LEN 128
@@ -49,6 +51,7 @@ static __u64 (*bpf_get_current_pid_tgid)(void) = (void *)14;
 static __u64 (*bpf_get_current_uid_gid)(void) = (void *)15;
 static long (*bpf_get_current_comm)(void *buf, __u32 size) = (void *)16;
 static long (*bpf_skb_load_bytes)(const void *skb, __u32 offset, void *to, __u32 len) = (void *)26;
+static long (*bpf_probe_read_kernel)(void *dst, __u32 size, const void *unsafe_ptr) = (void *)113;
 static long (*bpf_probe_read_user)(void *dst, __u32 size, const void *unsafe_ptr) = (void *)112;
 static long (*bpf_probe_read_user_str)(void *dst, __u32 size, const void *unsafe_ptr) = (void *)114;
 static void *(*bpf_ringbuf_reserve)(void *ringbuf, __u64 size, __u64 flags) = (void *)131;
@@ -210,6 +213,7 @@ static __inline void emit_simple(__u32 kind, __u32 arg0, __u32 arg1) {
 		count_drop();
 		return;
 	}
+	__builtin_memset(ev, 0, sizeof(*ev));
 	ev->kind = kind;
 	ev->pid = (__u32)(bpf_get_current_pid_tgid() >> 32);
 	ev->uid = (__u32)(bpf_get_current_uid_gid() & 0xFFFFFFFF);
@@ -226,6 +230,7 @@ int handle_execve(struct sys_enter_execve_ctx *ctx) {
 		count_drop();
 		return 0;
 	}
+	__builtin_memset(ev, 0, sizeof(*ev));
 	ev->kind = EVENT_EXEC;
 	ev->pid = (__u32)(bpf_get_current_pid_tgid() >> 32);
 	ev->uid = (__u32)(bpf_get_current_uid_gid() & 0xFFFFFFFF);
@@ -233,7 +238,9 @@ int handle_execve(struct sys_enter_execve_ctx *ctx) {
 	bpf_get_current_comm(ev->comm, sizeof(ev->comm));
 
 	if (ctx->filename) {
-		bpf_probe_read_user_str(ev->filename, sizeof(ev->filename), ctx->filename);
+		if (bpf_probe_read_user_str(ev->filename, sizeof(ev->filename), ctx->filename) <= 0) {
+			ev->filename[0] = '\0';
+		}
 	}
 
 	const char *const *argv = ctx->argv;
@@ -244,7 +251,10 @@ int handle_execve(struct sys_enter_execve_ctx *ctx) {
 			if (bpf_probe_read_user(&argp, sizeof(argp), &argv[i]) != 0 || !argp) {
 				break;
 			}
-			bpf_probe_read_user_str(ev->argv[i], ARGV_SLOT_LEN, argp);
+			if (bpf_probe_read_user_str(ev->argv[i], ARGV_SLOT_LEN, argp) <= 0) {
+				ev->argv[i][0] = '\0';
+				break;
+			}
 			ev->argc = i + 1;
 		}
 	}
@@ -271,6 +281,7 @@ int handle_connect(struct sys_enter_connect_ctx *ctx) {
 		count_drop();
 		return 0;
 	}
+	__builtin_memset(ev, 0, sizeof(*ev));
 	ev->kind = EVENT_CONNECT;
 	ev->pid = (__u32)(bpf_get_current_pid_tgid() >> 32);
 	ev->uid = (__u32)(bpf_get_current_uid_gid() & 0xFFFFFFFF);
@@ -351,21 +362,50 @@ int handle_cgroup_egress(struct __sk_buff *skb) {
 }
 
 // BPF LSM hooks (Linux >= 5.7 with lsm=...,bpf) for io_uring / TOCTOU-resistant observation.
-// Always return 0 (allow) — watchd is passive observation by default.
+// Propagate the preceding LSM hook return value unchanged so passive observation never overrides
+// an earlier deny decision in the BPF LSM chain.
+//
+// LSM argument layouts (each argument occupies one __u64 slot in ctx, followed by int ret):
+//   ptrace_access_check(struct task_struct *child, unsigned int mode, int ret) -> ctx[2]
+//   file_open(struct file *file, int ret)                                      -> ctx[1]
+//   socket_connect(struct socket *sock, struct sockaddr *address, int addrlen, int ret) -> ctx[3]
 SEC("lsm/ptrace_access_check")
-int handle_lsm_ptrace(void *ctx) {
-	emit_simple(EVENT_LSM_PTRACE, 0, 0);
-	return 0;
+int handle_lsm_ptrace(const __u64 *ctx) {
+	int ret = (int)ctx[2];
+	if (ret != 0) {
+		return ret;
+	}
+	__u32 mode = (__u32)ctx[1];
+	emit_simple(EVENT_LSM_PTRACE, mode, 0);
+	return ret;
 }
 
 SEC("lsm/file_open")
-int handle_lsm_file_open(void *ctx) {
-	return 0;
+int handle_lsm_file_open(const __u64 *ctx) {
+	int ret = (int)ctx[1];
+	if (ret != 0) {
+		return ret;
+	}
+	emit_simple(EVENT_LSM_FILE_OPEN, 0, 0);
+	return ret;
 }
 
 SEC("lsm/socket_connect")
-int handle_lsm_socket_connect(void *ctx) {
-	return 0;
+int handle_lsm_socket_connect(const __u64 *ctx) {
+	int ret = (int)ctx[3];
+	if (ret != 0) {
+		return ret;
+	}
+	const void *addr_ptr = (const void *)ctx[1];
+	int addrlen = (int)ctx[2];
+	if (addr_ptr && addrlen >= (int)sizeof(struct sockaddr_in_min)) {
+		struct sockaddr_in_min sa = {};
+		if (bpf_probe_read_kernel(&sa, sizeof(sa), addr_ptr) == 0 && sa.sin_family == AF_INET) {
+			__u32 dst_port = (__u32)(((sa.sin_port & 0x00ff) << 8) | ((sa.sin_port & 0xff00) >> 8));
+			emit_simple(EVENT_LSM_SOCKET_CONNECT, sa.sin_addr, dst_port);
+		}
+	}
+	return ret;
 }
 
 char _license[] SEC("license") = "Dual MIT/GPL";

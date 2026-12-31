@@ -62,7 +62,7 @@ detection:
 	if res.Bundle.RegexRules[0].LogType != "nginx_access" || res.Bundle.RegexRules[0].Severity != "P0" {
 		t.Fatalf("unexpected web rule mapping: %+v", res.Bundle.RegexRules[0])
 	}
-	if res.Bundle.RegexRules[1].LogType != "any" || res.Bundle.RegexRules[1].Severity != "P1" {
+	if res.Bundle.RegexRules[1].LogType != "syslog" || res.Bundle.RegexRules[1].Severity != "P1" {
 		t.Fatalf("unexpected linux rule mapping: %+v", res.Bundle.RegexRules[1])
 	}
 

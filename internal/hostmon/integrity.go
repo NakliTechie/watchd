@@ -64,7 +64,27 @@ func (m *Monitor) matchesRogueFile(name string) bool {
 	return false
 }
 
-// ScanMySQLPlugins implements HOST-04: watches MySQL plugin directories for new/modified/malicious .so files.
+type fileObsState int
+
+const (
+	fileStatePresent fileObsState = iota
+	fileStateAbsent
+	fileStateUnreadable
+)
+
+func classifyMissingFile(path string) fileObsState {
+	_, err := os.Lstat(path)
+	if err == nil {
+		// File still exists on disk but could not be read (e.g. transient EACCES/EIO)
+		return fileStateUnreadable
+	}
+	if os.IsNotExist(err) {
+		return fileStateAbsent
+	}
+	return fileStateUnreadable
+}
+
+// ScanMySQLPlugins implements HOST-04: watches MySQL plugin directories for new/modified/deleted/malicious .so files.
 func (m *Monitor) ScanMySQLPlugins(dirs []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -77,6 +97,9 @@ func (m *Monitor) ScanMySQLPlugins(dirs []string) {
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
+			if !os.IsNotExist(err) {
+				m.unreadableFiles.Add(1)
+			}
 			continue
 		}
 		for _, e := range entries {
@@ -86,6 +109,12 @@ func (m *Monitor) ScanMySQLPlugins(dirs []string) {
 			full := filepath.Join(dir, e.Name())
 			h, err := hashRegularFileSHA256(full)
 			if err != nil {
+				if !os.IsNotExist(err) {
+					m.unreadableFiles.Add(1)
+					if prev, ok := m.integ.pluginHash[full]; ok {
+						next[full] = prev
+					}
+				}
 				continue
 			}
 			next[full] = h
@@ -115,10 +144,30 @@ func (m *Monitor) ScanMySQLPlugins(dirs []string) {
 			}
 		}
 	}
+	if !first {
+		for prevPath, prevHash := range m.integ.pluginHash {
+			if _, ok := next[prevPath]; ok {
+				continue
+			}
+			switch classifyMissingFile(prevPath) {
+			case fileStateAbsent:
+				m.disp.Emit(alert.Event{
+					RuleID:   "HOST-04",
+					Severity: "P1",
+					Title:    "MySQL Plugin (.so) Deleted from Disk",
+					Details:  fmt.Sprintf("path=%s prev_sha256=%s", prevPath, prevHash),
+					DedupKey: "plugin-del|" + prevPath,
+				})
+			case fileStateUnreadable:
+				m.unreadableFiles.Add(1)
+				next[prevPath] = prevHash
+			}
+		}
+	}
 	m.integ.pluginHash = next
 }
 
-// ScanWebAndCron implements HOST-05: watches web roots and cron directories for new, modified, or rogue files.
+// ScanWebAndCron implements HOST-05: watches web roots and cron directories for new, modified, deleted, or rogue files.
 func (m *Monitor) ScanWebAndCron(webDirs, cronDirs []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -131,6 +180,12 @@ func (m *Monitor) ScanWebAndCron(webDirs, cronDirs []string) {
 	checkFile := func(full, kindLabel string) {
 		h, err := hashRegularFileSHA256(full)
 		if err != nil {
+			if !os.IsNotExist(err) {
+				m.unreadableFiles.Add(1)
+				if prev, ok := m.integ.webCronHash[full]; ok {
+					next[full] = prev
+				}
+			}
 			return
 		}
 		next[full] = h
@@ -163,6 +218,9 @@ func (m *Monitor) ScanWebAndCron(webDirs, cronDirs []string) {
 	for _, dir := range webDirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
+			if !os.IsNotExist(err) {
+				m.unreadableFiles.Add(1)
+			}
 			continue
 		}
 		for _, e := range entries {
@@ -174,6 +232,9 @@ func (m *Monitor) ScanWebAndCron(webDirs, cronDirs []string) {
 	for _, dir := range cronDirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
+			if !os.IsNotExist(err) {
+				m.unreadableFiles.Add(1)
+			}
 			continue
 		}
 		for _, e := range entries {
@@ -182,10 +243,30 @@ func (m *Monitor) ScanWebAndCron(webDirs, cronDirs []string) {
 			}
 		}
 	}
+	if !first {
+		for prevPath, prevHash := range m.integ.webCronHash {
+			if _, ok := next[prevPath]; ok {
+				continue
+			}
+			switch classifyMissingFile(prevPath) {
+			case fileStateAbsent:
+				m.disp.Emit(alert.Event{
+					RuleID:   "HOST-05",
+					Severity: "P1",
+					Title:    "Monitored Web/Cron File Deleted",
+					Details:  fmt.Sprintf("path=%s prev_sha256=%s", prevPath, prevHash),
+					DedupKey: "webcron-del|" + prevPath,
+				})
+			case fileStateUnreadable:
+				m.unreadableFiles.Add(1)
+				next[prevPath] = prevHash
+			}
+		}
+	}
 	m.integ.webCronHash = next
 }
 
-// ScanSSHAndPasswd implements HOST-06: watches authorized_keys and /etc/passwd for rogue or modified keys/users.
+// ScanSSHAndPasswd implements HOST-06: watches authorized_keys and /etc/passwd for rogue, modified, or deleted keys/users.
 func (m *Monitor) ScanSSHAndPasswd(sshGlobs []string, passwdPath string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -213,6 +294,12 @@ func (m *Monitor) ScanSSHAndPasswd(sshGlobs []string, passwdPath string) {
 			}
 			data, err := readRegularFileLimited(full, 2*1024*1024)
 			if err != nil {
+				if !os.IsNotExist(err) {
+					m.unreadableFiles.Add(1)
+					if prev, ok := m.integ.sshHash[full]; ok {
+						nextSSH[full] = prev
+					}
+				}
 				continue
 			}
 			sum := sha256.Sum256(data)
@@ -237,6 +324,26 @@ func (m *Monitor) ScanSSHAndPasswd(sshGlobs []string, passwdPath string) {
 						DedupKey: full + "|" + h,
 					})
 				}
+			}
+		}
+	}
+	if !first {
+		for prevPath, prevHash := range m.integ.sshHash {
+			if _, ok := nextSSH[prevPath]; ok {
+				continue
+			}
+			switch classifyMissingFile(prevPath) {
+			case fileStateAbsent:
+				m.disp.Emit(alert.Event{
+					RuleID:   "HOST-06",
+					Severity: "P1",
+					Title:    "SSH authorized_keys File Deleted",
+					Details:  fmt.Sprintf("path=%s prev_sha256=%s", prevPath, prevHash),
+					DedupKey: "ssh-del|" + prevPath,
+				})
+			case fileStateUnreadable:
+				m.unreadableFiles.Add(1)
+				nextSSH[prevPath] = prevHash
 			}
 		}
 	}

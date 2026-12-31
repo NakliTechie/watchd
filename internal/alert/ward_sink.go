@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +17,8 @@ import (
 	"github.com/atrium-solutions/watchd/internal/config"
 )
 
+const maxTrackedWardIDs = 4096
+
 // WardSignal is the structured signal schema emitted to a JSONL drop-file or local HTTP webhook.
 type WardSignal struct {
 	ID             string   `json:"id"`
@@ -22,6 +26,10 @@ type WardSignal struct {
 	Source         string   `json:"source"`
 	Kind           string   `json:"kind"`
 	Severity       string   `json:"severity"`
+	Verdict        string   `json:"verdict,omitempty"`
+	Confidence     int      `json:"confidence,omitempty"`
+	EvidenceClass  string   `json:"evidence_class,omitempty"`
+	Outcome        string   `json:"outcome,omitempty"`
 	TargetHost     string   `json:"target_host"`
 	Asset          string   `json:"asset"`
 	Summary        string   `json:"summary"`
@@ -30,16 +38,24 @@ type WardSignal struct {
 }
 
 // WardSink emits optional alerts to Ward via JSONL drop-file and/or localhost HTTP webhook.
+// File and webhook delivery are tracked independently per event ID so webhook retries never
+// duplicate local file appends and file errors do not block webhook delivery.
 type WardSink struct {
-	cfg    config.WardSinkCfg
-	client *http.Client
-	mu     sync.Mutex
+	cfg           config.WardSinkCfg
+	client        *http.Client
+	mu            sync.Mutex
+	fileWritten   map[string]struct{}
+	fileOrder     []string
+	webhookSent   map[string]struct{}
+	webhookOrder  []string
 }
 
 func NewWardSink(cfg config.WardSinkCfg) *WardSink {
 	return &WardSink{
-		cfg:    cfg,
-		client: &http.Client{Timeout: 5 * time.Second},
+		cfg:         cfg,
+		client:      &http.Client{Timeout: 5 * time.Second},
+		fileWritten: make(map[string]struct{}),
+		webhookSent: make(map[string]struct{}),
 	}
 }
 
@@ -84,27 +100,56 @@ func mapEventToWardSignal(ev Event) WardSignal {
 		if ip := ev.Meta["ip"]; ip != "" {
 			inds = append(inds, ip)
 		}
+		if matched := ev.Meta["matched_indicator"]; matched != "" {
+			inds = append(inds, matched)
+		}
 	}
-	cls := "PRIMARY"
-	if ev.Verdict == "INFO" {
+	cls := "SUSPICIOUS"
+	switch ev.Verdict {
+	case "CONFIRMED_HOSTILE":
+		cls = "PRIMARY"
+	case "INFO":
 		cls = "CONTEXT"
+	case "SUSPICIOUS_VERIFY":
+		cls = "SUSPICIOUS"
 	}
 	ts := ev.Timestamp
 	if ts == "" {
 		ts = time.Now().UTC().Format(time.RFC3339)
 	}
+	id := ev.ID
+	if id == "" {
+		id = fmt.Sprintf("WD-%d", time.Now().UTC().UnixNano())
+	}
 	return WardSignal{
-		ID:             fmt.Sprintf("WD-%d", time.Now().UTC().UnixNano()),
+		ID:             id,
 		At:             ts,
 		Source:         "watchd:" + ev.RuleID,
 		Kind:           kind,
 		Severity:       sev,
+		Verdict:        ev.Verdict,
+		Confidence:     ev.Confidence,
+		EvidenceClass:  ev.EvidenceClass,
+		Outcome:        ev.Outcome,
 		TargetHost:     ev.Host,
 		Asset:          asset,
 		Summary:        ev.Title,
 		Classification: cls,
 		Indicators:     inds,
 	}
+}
+
+func recordBoundedID(m map[string]struct{}, order *[]string, id string) {
+	if _, exists := m[id]; exists {
+		return
+	}
+	if len(*order) >= maxTrackedWardIDs {
+		evict := (*order)[0]
+		*order = (*order)[1:]
+		delete(m, evict)
+	}
+	m[id] = struct{}{}
+	*order = append(*order, id)
 }
 
 func (w *WardSink) Send(ctx context.Context, ev Event) error {
@@ -114,30 +159,60 @@ func (w *WardSink) Send(ctx context.Context, ev Event) error {
 		return err
 	}
 
+	var errs []error
+
 	if w.cfg.SignalsFile != "" {
-		if err := w.appendFile(payload); err != nil {
-			return err
-		}
-	}
-	if w.cfg.WebhookURL != "" {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.cfg.WebhookURL, bytes.NewReader(payload))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if w.cfg.BearerTokenEnv != "" {
-			if tok := os.Getenv(w.cfg.BearerTokenEnv); tok != "" {
-				req.Header.Set("Authorization", "Bearer "+tok)
+		w.mu.Lock()
+		_, alreadyWritten := w.fileWritten[sig.ID]
+		w.mu.Unlock()
+		if !alreadyWritten {
+			if err := w.appendFile(payload); err != nil {
+				errs = append(errs, fmt.Errorf("ward signals_file: %w", err))
+			} else {
+				w.mu.Lock()
+				recordBoundedID(w.fileWritten, &w.fileOrder, sig.ID)
+				w.mu.Unlock()
 			}
 		}
-		resp, err := w.client.Do(req)
-		if err != nil {
-			return err
+	}
+
+	if w.cfg.WebhookURL != "" {
+		w.mu.Lock()
+		_, alreadySent := w.webhookSent[sig.ID]
+		w.mu.Unlock()
+		if !alreadySent {
+			if err := w.postWebhook(ctx, payload); err != nil {
+				errs = append(errs, fmt.Errorf("ward webhook: %w", err))
+			} else {
+				w.mu.Lock()
+				recordBoundedID(w.webhookSent, &w.webhookOrder, sig.ID)
+				w.mu.Unlock()
+			}
 		}
-		_ = resp.Body.Close()
-		if resp.StatusCode >= 300 {
-			return fmt.Errorf("ward webhook returned HTTP %d", resp.StatusCode)
+	}
+
+	return errors.Join(errs...)
+}
+
+func (w *WardSink) postWebhook(ctx context.Context, payload []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.cfg.WebhookURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if w.cfg.BearerTokenEnv != "" {
+		if tok := os.Getenv(w.cfg.BearerTokenEnv); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
 		}
+	}
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("ward webhook returned HTTP %d", resp.StatusCode)
 	}
 	return nil
 }

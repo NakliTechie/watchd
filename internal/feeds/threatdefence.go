@@ -121,12 +121,15 @@ func BuildThreatDefenceBundle(ipv4Txt, uaTxt, proxyCSV string) (*SyncResult, err
 		if err != nil {
 			return nil, fmt.Errorf("parse proxy pool csv: %w", err)
 		}
-		for i, row := range rows {
-			if i == 0 {
-				continue
+		if len(rows) > 0 {
+			ipCol := findCSVIPColumn(rows[0])
+			if ipCol < 0 {
+				return nil, fmt.Errorf("proxy pool csv missing recognized IP header column (got %v)", rows[0])
 			}
-			for _, cell := range row {
-				addIP(cell)
+			for _, row := range rows[1:] {
+				if ipCol < len(row) {
+					addIP(row[ipCol])
+				}
 			}
 		}
 	}
@@ -176,11 +179,13 @@ func BuildThreatDefenceBundle(ipv4Txt, uaTxt, proxyCSV string) (*SyncResult, err
 			continue
 		}
 		regexRules = append(regexRules, rules.RegexRuleDef{
-			ID:       fmt.Sprintf("TD-AGENT-UA-%02d", (i/chunkSize)+1),
-			Severity: "P1",
-			Title:    "Known Agentic Attack Framework User-Agent (ThreatDefence Feed)",
-			LogType:  "any",
-			Pattern:  pat,
+			ID:         fmt.Sprintf("TD-AGENT-UA-%02d", (i/chunkSize)+1),
+			Severity:   "P1",
+			Title:      "Known Agentic Attack Framework User-Agent (ThreatDefence Feed)",
+			LogType:    "any",
+			Pattern:    pat,
+			MatchField: "user_agent",
+			FeedSource: "threatdefence",
 		})
 	}
 
@@ -245,6 +250,16 @@ func GenerateDecoyEnv() (*DecoySet, error) {
 		EnvContent: content,
 		CanaryKeys: []string{apiKey, smtpPass},
 	}, nil
+}
+
+func findCSVIPColumn(header []string) int {
+	for i, col := range header {
+		switch strings.ToLower(strings.TrimSpace(col)) {
+		case "ip", "ip_address", "ipv4", "proxy_ip", "address", "host", "indicator":
+			return i
+		}
+	}
+	return -1
 }
 
 func isLocalHost(host string) bool {

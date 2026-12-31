@@ -129,8 +129,9 @@ func (m *Monitor) EvaluateKernelNetCmd(pid, comm, cmdline string) {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-22",
 			Severity: "P0",
+			Outcome:  "attempted",
 			Title:    "Runtime IP Forwarding / NAT Spoofing Command Detected",
-			Details:  fmt.Sprintf("pid=%s comm=%s modified kernel forwarding, rp_filter, or NAT rules", pid, lowComm),
+			Details:  fmt.Sprintf("pid=%s comm=%s invoked kernel forwarding, rp_filter, or NAT rule command", pid, lowComm),
 			DedupKey: "kern-nat-cmd|" + lowComm + "|" + pid,
 			Meta:     map[string]string{"asset": "proc:" + lowComm, "pid": pid},
 		})
@@ -139,8 +140,9 @@ func (m *Monitor) EvaluateKernelNetCmd(pid, comm, cmdline string) {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-31",
 			Severity: "P0",
+			Outcome:  "attempted",
 			Title:    "Kernel core_pattern or unprivileged_bpf_disabled Tampering Command",
-			Details:  fmt.Sprintf("pid=%s comm=%s modified kernel.core_pattern or unprivileged_bpf_disabled", pid, lowComm),
+			Details:  fmt.Sprintf("pid=%s comm=%s invoked sysctl for kernel.core_pattern or unprivileged_bpf_disabled", pid, lowComm),
 			DedupKey: "kern-sysctl-tamper|" + lowComm + "|" + pid,
 			Meta:     map[string]string{"asset": "proc:" + lowComm, "pid": pid},
 		})

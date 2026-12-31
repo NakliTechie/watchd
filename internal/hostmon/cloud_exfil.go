@@ -178,6 +178,12 @@ func (m *Monitor) ScanCloudCredFiles(credGlobs []string) {
 			}
 			data, err := readRegularFileLimited(full, 2*1024*1024)
 			if err != nil {
+				if !os.IsNotExist(err) {
+					m.unreadableFiles.Add(1)
+					if prev, ok := m.integ.cloudCredHash[full]; ok {
+						next[full] = prev
+					}
+				}
 				continue
 			}
 			sum := sha256.Sum256(data)
@@ -210,6 +216,27 @@ func (m *Monitor) ScanCloudCredFiles(credGlobs []string) {
 						Meta:     map[string]string{"asset": "file:" + full},
 					})
 				}
+			}
+		}
+	}
+	if !first {
+		for prevPath, prevHash := range m.integ.cloudCredHash {
+			if _, ok := next[prevPath]; ok {
+				continue
+			}
+			switch classifyMissingFile(prevPath) {
+			case fileStateAbsent:
+				m.disp.Emit(alert.Event{
+					RuleID:   "HOST-21",
+					Severity: "P1",
+					Title:    "Cloud Credential File Deleted from Host",
+					Details:  fmt.Sprintf("path=%s prev_sha256=%s", prevPath, prevHash),
+					DedupKey: "cloud-cred-del|" + prevPath,
+					Meta:     map[string]string{"asset": "file:" + prevPath},
+				})
+			case fileStateUnreadable:
+				m.unreadableFiles.Add(1)
+				next[prevPath] = prevHash
 			}
 		}
 	}

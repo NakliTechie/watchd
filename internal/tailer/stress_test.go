@@ -12,8 +12,9 @@ import (
 	"time"
 )
 
-// Codex Scenario #3: 32 MiB newline-free line must stay bounded to maxTailLineBytes (1 MiB)
-// and must not corrupt the 1,000 valid lines appended afterward.
+// Codex Scenario #3: 32 MiB newline-free line must stay bounded, be discarded cleanly
+// (never emitted as a truncated prefix), increment OversizedLinesCount(), and not corrupt
+// the 1,000 valid lines appended afterward.
 func TestCodexStressOversizedLineBoundedMemoryAndRecovery(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "huge.log")
@@ -24,14 +25,15 @@ func TestCodexStressOversizedLineBoundedMemoryAndRecovery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	beforeOversized := OversizedLinesCount()
 	var validCount atomic.Int64
-	var hugeSeen atomic.Int64
+	var truncatedSeen atomic.Int64
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		Tail(ctx, logPath, func(line string) {
-			if len(line) == maxTailLineBytes {
-				hugeSeen.Add(1)
+			if len(line) > 0 && line[0] == 'A' {
+				truncatedSeen.Add(1)
 			} else if len(line) > 0 && line[0] == 'V' {
 				validCount.Add(1)
 			}
@@ -66,7 +68,7 @@ func TestCodexStressOversizedLineBoundedMemoryAndRecovery(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if hugeSeen.Load() == 1 && validCount.Load() == 1000 {
+		if OversizedLinesCount() > beforeOversized && validCount.Load() == 1000 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -77,8 +79,11 @@ func TestCodexStressOversizedLineBoundedMemoryAndRecovery(t *testing.T) {
 	<-done
 	cancelElapsed := time.Since(t0)
 
-	if hugeSeen.Load() != 1 {
-		t.Fatalf("expected 1 capped 1 MiB record, got %d", hugeSeen.Load())
+	if truncatedSeen.Load() != 0 {
+		t.Fatalf("expected 0 truncated prefix records emitted, got %d", truncatedSeen.Load())
+	}
+	if OversizedLinesCount() <= beforeOversized {
+		t.Fatalf("expected OversizedLinesCount() to increment after 32 MiB line")
 	}
 	if validCount.Load() != 1000 {
 		t.Fatalf("expected 1000 valid records after huge line, got %d", validCount.Load())

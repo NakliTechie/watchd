@@ -211,6 +211,20 @@ func (m *Monitor) EvaluateAgenticProcess(pid, comm, cmdline, parentCmd string) {
 	}
 }
 
+func (m *Monitor) evaluateLocalLLMOnly(pid, comm, cmdline string) {
+	baseComm := strings.ToLower(filepath.Base(strings.TrimSpace(comm)))
+	if m.cfg.WatchLocalLLMServers && reLocalLLMServer.MatchString(cmdline) {
+		m.disp.Emit(alert.Event{
+			RuleID:   "HOST-18",
+			Severity: "P1",
+			Title:    "Unauthorized Local LLM Server Started on Host",
+			Details:  fmt.Sprintf("pid=%s comm=%s matched local model server pattern", pid, baseComm),
+			DedupKey: "local-llm|" + baseComm + "|" + pid,
+			Meta:     map[string]string{"asset": "proc:" + baseComm, "pid": pid},
+		})
+	}
+}
+
 type tcpSocketConn struct {
 	localPort int
 	remIP     string
@@ -276,24 +290,36 @@ func (m *Monitor) ScanProcSocketAnomalies(procRoot string, now time.Time) {
 	}
 }
 
-// EvaluateOutboundConnect evaluates a single confirmed-outbound TCP connection (from /proc or eBPF sys_enter_connect)
-// against HOST-16 (sshd public tunnel) and HOST-17 (internal admin-port lateral spray).
+// EvaluateOutboundConnect evaluates a single outbound TCP connection (from /proc or eBPF sys_enter_connect)
+// against HOST-16 (sshd public tunnel), HOST-17 (internal admin-port lateral spray), and HOST-30 (IMDS).
 func (m *Monitor) EvaluateOutboundConnect(pid, comm, remIP string, remPort int, now time.Time) {
+	m.EvaluateOutboundConnectWithOutcome(pid, comm, remIP, remPort, now, "unknown")
+}
+
+// EvaluateOutboundConnectWithOutcome evaluates a single outbound TCP connection with an explicit
+// observation outcome ("attempted" for syscall-entry hooks, "unknown" or "succeeded" for /proc).
+func (m *Monitor) EvaluateOutboundConnectWithOutcome(pid, comm, remIP string, remPort int, now time.Time, outcome string) {
 	lowComm := strings.ToLower(strings.TrimSpace(comm))
 	isSSHD := lowComm == "sshd" || lowComm == "sshd-session"
 	isSprayTool := sprayToolComms[lowComm] || strings.Contains(lowComm, "python")
+	verb := "connected to"
+	if outcome == "attempted" {
+		verb = "attempted connection to"
+	}
 
 	// HOST-30: Kernel-level cloud IMDS connect (169.254.169.254) from non-allowlisted process
 	if remIP == "169.254.169.254" && !imdsAllowComms[lowComm] {
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-30",
 			Severity: "P0",
+			Outcome:  outcome,
 			Title:    "Cloud IMDS Connection (169.254.169.254) From Non-System Process",
-			Details:  fmt.Sprintf("pid=%s comm=%s connected to 169.254.169.254:%d", pid, lowComm, remPort),
+			Details:  fmt.Sprintf("pid=%s comm=%s %s 169.254.169.254:%d", pid, lowComm, verb, remPort),
 			DedupKey: "imds-conn|" + lowComm + "|" + pid,
 			Meta: map[string]string{
 				"ip":    remIP,
 				"asset": "proc:" + lowComm,
+				"pid":   pid,
 			},
 		})
 	}
@@ -302,12 +328,14 @@ func (m *Monitor) EvaluateOutboundConnect(pid, comm, remIP string, remPort int, 
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-16",
 			Severity: "P1",
+			Outcome:  outcome,
 			Title:    "sshd Process Opening Outbound Connection to Public Address",
-			Details:  fmt.Sprintf("pid=%s comm=%s remote=%s:%d (possible SSH port-forward tunnel)", pid, lowComm, remIP, remPort),
+			Details:  fmt.Sprintf("pid=%s comm=%s %s %s:%d (possible SSH port-forward tunnel)", pid, lowComm, verb, remIP, remPort),
 			DedupKey: "sshd-pub|" + remIP,
 			Meta: map[string]string{
 				"ip":    remIP,
 				"asset": "proc:" + lowComm,
+				"pid":   pid,
 			},
 		})
 	}
@@ -318,19 +346,31 @@ func (m *Monitor) EvaluateOutboundConnect(pid, comm, remIP string, remPort int, 
 			thresh = 10
 		}
 		cutoff := now.Add(-10 * time.Minute)
+		// Correlate by process identity (comm + pid + optional /proc start time) rather than
+		// merging unrelated PIDs that merely share the same executable name.
+		procKey := lowComm + "|" + pid
+		if st := readProcStartTime("/proc", pid); st != "" {
+			procKey += "|" + st
+		}
+
 		m.mu.Lock()
 		if m.internalAdminTargets == nil {
 			m.internalAdminTargets = make(map[string]map[string]time.Time)
 		}
-		bucket := m.internalAdminTargets[lowComm]
+		for k, b := range m.internalAdminTargets {
+			for ip, ts := range b {
+				if ts.Before(cutoff) {
+					delete(b, ip)
+				}
+			}
+			if len(b) == 0 && k != procKey {
+				delete(m.internalAdminTargets, k)
+			}
+		}
+		bucket := m.internalAdminTargets[procKey]
 		if bucket == nil {
 			bucket = make(map[string]time.Time)
-			m.internalAdminTargets[lowComm] = bucket
-		}
-		for ip, ts := range bucket {
-			if ts.Before(cutoff) {
-				delete(bucket, ip)
-			}
+			m.internalAdminTargets[procKey] = bucket
 		}
 		bucket[remIP] = now
 		count := len(bucket)
@@ -340,16 +380,39 @@ func (m *Monitor) EvaluateOutboundConnect(pid, comm, remIP string, remPort int, 
 			m.disp.Emit(alert.Event{
 				RuleID:   "HOST-17",
 				Severity: "P0",
-				Title:    fmt.Sprintf("Linux Process (%s) Reaching %d Internal Hosts on Admin Ports", lowComm, count),
+				Outcome:  outcome,
+				Title:    fmt.Sprintf("Linux Process (%s pid=%s) Reaching %d Internal Hosts on Admin Ports", lowComm, pid, count),
 				Details:  fmt.Sprintf("pid=%s comm=%s latest=%s:%d distinct_hosts_10m=%d (threshold=%d)", pid, lowComm, remIP, remPort, count, thresh),
-				DedupKey: "int-admin-spray|" + lowComm,
+				DedupKey: "int-admin-spray|" + procKey,
 				Meta: map[string]string{
 					"ip":    remIP,
 					"asset": "proc:" + lowComm,
+					"pid":   pid,
 				},
 			})
 		}
 	}
+}
+
+func readProcStartTime(procRoot, pid string) string {
+	if pid == "" {
+		return ""
+	}
+	statB, err := os.ReadFile(filepath.Join(procRoot, pid, "stat"))
+	if err != nil {
+		return ""
+	}
+	s := string(statB)
+	idx := strings.LastIndexByte(s, ')')
+	if idx == -1 || idx+2 >= len(s) {
+		return ""
+	}
+	// After ')', field 0 is state (stat field 3), so starttime (stat field 22) is index 19.
+	rest := strings.Fields(s[idx+1:])
+	if len(rest) <= 19 {
+		return ""
+	}
+	return rest[19]
 }
 
 func parseProcNetTCPInodes(content string) map[string]tcpSocketConn {

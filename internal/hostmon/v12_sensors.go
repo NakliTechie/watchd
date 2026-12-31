@@ -213,8 +213,10 @@ func (m *Monitor) EvaluateV12ExecProcess(pid, comm, parentComm, filename, cmdlin
 	}
 }
 
-// EvaluateKernelEvent handles low-frequency kernel syscall events from eBPF:
-// HOST-25 (finit_module), HOST-26 (BPF_PROG_LOAD / AF_PACKET), and HOST-27 (ptrace injection).
+// EvaluateKernelEvent handles low-frequency kernel syscall and LSM events from eBPF:
+// HOST-25 (finit_module), HOST-26 (BPF_PROG_LOAD / AF_PACKET), HOST-27 (ptrace injection),
+// HOST-36 (cgroup IOC egress), and BPF LSM hooks.
+// Syscall-entry hooks record Outcome: "attempted" because completion is not observed at entry.
 func (m *Monitor) EvaluateKernelEvent(kind uint32, pid, comm string, arg0, arg1 uint32) {
 	baseComm := strings.ToLower(filepath.Base(strings.TrimSpace(comm)))
 	meta := map[string]string{
@@ -223,48 +225,52 @@ func (m *Monitor) EvaluateKernelEvent(kind uint32, pid, comm string, arg0, arg1 
 	}
 
 	switch kind {
-	case 3: // EVENT_MODULE_LOAD (finit_module)
+	case 3: // EVENT_MODULE_LOAD (sys_enter_finit_module)
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-25",
 			Severity: "P0",
-			Title:    "Post-Boot Kernel Module Load (finit_module)",
-			Details:  fmt.Sprintf("pid=%s comm=%s called finit_module(flags=%d)", pid, baseComm, arg0),
+			Outcome:  "attempted",
+			Title:    "Post-Boot Kernel Module Load Attempted (finit_module)",
+			Details:  fmt.Sprintf("pid=%s comm=%s attempted finit_module(flags=%d) at syscall entry", pid, baseComm, arg0),
 			DedupKey: "finit-mod|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})
-	case 4: // EVENT_BPF_LOAD (BPF_PROG_LOAD)
+	case 4: // EVENT_BPF_LOAD (sys_enter_bpf BPF_PROG_LOAD)
 		if bpfRawSockAllow[baseComm] {
 			return
 		}
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-26",
 			Severity: "P0",
-			Title:    "Unauthorized eBPF Program Load (BPF_PROG_LOAD)",
-			Details:  fmt.Sprintf("pid=%s comm=%s called bpf(BPF_PROG_LOAD) outside allowlist", pid, baseComm),
+			Outcome:  "attempted",
+			Title:    "Unauthorized eBPF Program Load Attempted (BPF_PROG_LOAD)",
+			Details:  fmt.Sprintf("pid=%s comm=%s attempted bpf(BPF_PROG_LOAD) outside allowlist", pid, baseComm),
 			DedupKey: "bpf-load|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})
-	case 5: // EVENT_PTRACE (PTRACE_ATTACH / SEIZE / POKETEXT / POKEDATA)
+	case 5: // EVENT_PTRACE (sys_enter_ptrace)
 		if ptraceAllow[baseComm] {
 			return
 		}
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-27",
 			Severity: "P0",
-			Title:    "Suspicious ptrace Code Injection / Process Attach",
-			Details:  fmt.Sprintf("pid=%s comm=%s called ptrace(req=%d, target_pid=%d)", pid, baseComm, arg0, arg1),
+			Outcome:  "attempted",
+			Title:    "Suspicious ptrace Code Injection / Process Attach Attempted",
+			Details:  fmt.Sprintf("pid=%s comm=%s attempted ptrace(req=%d, target_pid=%d)", pid, baseComm, arg0, arg1),
 			DedupKey: "ptrace|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})
-	case 6: // EVENT_RAW_SOCKET (AF_PACKET)
+	case 6: // EVENT_RAW_SOCKET (sys_enter_socket AF_PACKET)
 		if bpfRawSockAllow[baseComm] {
 			return
 		}
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-26",
 			Severity: "P0",
-			Title:    "Raw AF_PACKET Socket Created (BPFDoor / Packet Sniffer Indicator)",
-			Details:  fmt.Sprintf("pid=%s comm=%s created AF_PACKET socket (type=%d)", pid, baseComm, arg1),
+			Outcome:  "attempted",
+			Title:    "Raw AF_PACKET Socket Creation Attempted (BPFDoor / Packet Sniffer Indicator)",
+			Details:  fmt.Sprintf("pid=%s comm=%s attempted AF_PACKET socket(type=%d)", pid, baseComm, arg1),
 			DedupKey: "af-packet|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})
@@ -273,6 +279,7 @@ func (m *Monitor) EvaluateKernelEvent(kind uint32, pid, comm string, arg0, arg1 
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-36",
 			Severity: "P0",
+			Outcome:  "attempted",
 			Title:    fmt.Sprintf("Kernel Egress Packet Matched IOC Indicator Map (%s)", ip),
 			Details:  fmt.Sprintf("pid=%s comm=%s dst_ip=%s proto=%d (cgroup_skb/egress)", pid, baseComm, ip, arg1),
 			DedupKey: "ioc-egress|" + ip,
@@ -285,11 +292,25 @@ func (m *Monitor) EvaluateKernelEvent(kind uint32, pid, comm string, arg0, arg1 
 		m.disp.Emit(alert.Event{
 			RuleID:   "HOST-27",
 			Severity: "P0",
+			Outcome:  "attempted",
 			Title:    "BPF LSM: Suspicious ptrace_access_check Observed",
-			Details:  fmt.Sprintf("pid=%s comm=%s triggered lsm/ptrace_access_check outside allowlist", pid, baseComm),
+			Details:  fmt.Sprintf("pid=%s comm=%s triggered lsm/ptrace_access_check (mode=%d) outside allowlist", pid, baseComm, arg0),
 			DedupKey: "lsm-ptrace|" + baseComm + "|" + pid,
 			Meta:     meta,
 		})
+	case 9: // EVENT_LSM_FILE_OPEN (lsm/file_open passive observation telemetry)
+		// Low-noise observation hook; only alert if an offensive tool process triggers unexpected open telemetry.
+		if offensiveChildComms[baseComm] {
+			m.disp.Emit(alert.Event{
+				RuleID:   "HOST-28",
+				Severity: "P2",
+				Outcome:  "attempted",
+				Title:    "BPF LSM: Offensive Tool file_open Observed",
+				Details:  fmt.Sprintf("pid=%s comm=%s triggered lsm/file_open", pid, baseComm),
+				DedupKey: "lsm-fopen|" + baseComm + "|" + pid,
+				Meta:     meta,
+			})
+		}
 	}
 }
 
@@ -328,6 +349,12 @@ func (m *Monitor) ScanSystemPersistenceFIM(globs []string) {
 			}
 			data, err := readRegularFileLimited(full, 2*1024*1024)
 			if err != nil {
+				if !os.IsNotExist(err) {
+					m.unreadableFiles.Add(1)
+					if prev, ok := m.integ.sysFIMHash[full]; ok {
+						next[full] = prev
+					}
+				}
 				continue
 			}
 			sum := sha256.Sum256(data)
@@ -364,6 +391,28 @@ func (m *Monitor) ScanSystemPersistenceFIM(globs []string) {
 			}
 		}
 	}
+	// Bidirectional deletion check: distinguish confirmed-absent from transient unreadable.
+	if !first {
+		for prevPath, prevHash := range m.integ.sysFIMHash {
+			if _, ok := next[prevPath]; ok {
+				continue
+			}
+			switch classifyMissingFile(prevPath) {
+			case fileStateAbsent:
+				m.disp.Emit(alert.Event{
+					RuleID:   "HOST-28",
+					Severity: "P0",
+					Title:    "Critical System Auth/Persistence File Deleted",
+					Details:  fmt.Sprintf("path=%s prev_sha256=%s", prevPath, prevHash),
+					DedupKey: "sysfim-del|" + prevPath,
+					Meta:     map[string]string{"asset": "file:" + prevPath},
+				})
+			case fileStateUnreadable:
+				m.unreadableFiles.Add(1)
+				next[prevPath] = prevHash
+			}
+		}
+	}
 	m.integ.sysFIMHash = next
 }
 
@@ -387,12 +436,18 @@ func (m *Monitor) ScanV12ProcsSnap(procRoot string, snap []procEntry) {
 			})
 		}
 		parentComm := ""
-		lowerComm := strings.ToLower(p.comm)
-		if shellChildComms[lowerComm] || offensiveChildComms[lowerComm] {
+		if NeedsParentComm(p.comm) {
 			parentComm = ReadParentComm(procRoot, p.pid)
 		}
 		m.EvaluateV12ExecProcess(p.pid, p.comm, parentComm, exe, p.cmdline)
 	}
+}
+
+// NeedsParentComm reports whether comm requires parent-process resolution for HOST-24 or HOST-34.
+// Shared between /proc polling and eBPF sys_enter_execve dispatch so both paths have identical coverage.
+func NeedsParentComm(comm string) bool {
+	low := strings.ToLower(filepath.Base(strings.TrimSpace(comm)))
+	return shellChildComms[low] || offensiveChildComms[low]
 }
 
 // ReadParentComm reads the parent process comm from /proc/<pid>/stat -> /proc/<ppid>/comm.

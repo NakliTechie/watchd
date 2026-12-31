@@ -4,70 +4,115 @@ import (
 	"strings"
 )
 
-// EmulationScorecard measures which synthetic agentic-intrusion phases watchd catches and counts false positives.
+// EmulationScorecard measures each synthetic agentic-intrusion detector independently and counts false positives.
 type EmulationScorecard struct {
-	AgentIPsTotal int      `json:"agent_ips_total"`
-	AgentIPsFound int      `json:"agent_ips_found"`
-	FalseIPs      []string `json:"false_ips"`
-	GatewayHits   int      `json:"gateway_hits"`
-	AllCaught     bool     `json:"all_caught"`
+	AgentIPsTotal         int      `json:"agent_ips_total"`
+	AgentIPsFound         int      `json:"agent_ips_found"`
+	FalseIPs              []string `json:"false_ips"`
+	GatewayHits           int      `json:"gateway_hits"`
+	SessionDetectorCaught bool     `json:"session_detector_caught"`
+	JA4DetectorCaught     bool     `json:"ja4_detector_caught"`
+	RelayDetectorCaught   bool     `json:"relay_detector_caught"`
+	GatewayDetectorCaught bool     `json:"gateway_detector_caught"`
+	BenignSharedInfraFP   int      `json:"benign_shared_infra_fp"`
+	AllCaught             bool     `json:"all_caught"`
 }
 
-// RunEmulationScorecard replays a safe synthetic rotating-IP agent among benign traffic plus a stolen LLM-gateway request.
+// RunEmulationScorecard replays independent synthetic scenarios for each rotation strategy,
+// benign shared infrastructure, and LLM-gateway tool detection so a defect in any single
+// detector cannot be masked by another.
 func RunEmulationScorecard() EmulationScorecard {
+	baseTS := int64(1798500000)
+
+	// 1. Session-only rotation scenario (distinct JA4/UA, shared session across 4 /24s)
+	sessIPs := []string{"198.51.100.10", "203.0.113.20", "192.0.2.30", "198.51.101.40"}
+	var sessEvs []WebEvent
+	for i, ip := range sessIPs {
+		sessEvs = append(sessEvs, WebEvent{
+			TS: baseTS + int64(i*60), IP: ip, Status: 200,
+			Session: "sess-only-77", JA4: "ja4-diff-" + ip, UA: "ua-" + ip,
+		})
+	}
+	sessCamps := DetectRotation(sessEvs, 4, 3600, 600)
+	sessCaught := len(sessCamps) == 1 && len(sessCamps[0].IPs) == 4 && containsReason(sessCamps[0].Reasons, "shared_session_across_networks")
+
+	// 2. JA4 high-error rotation scenario (no shared session, no 403/429 relay)
+	ja4IPs := []string{"198.51.110.1", "203.0.113.11", "192.0.2.21", "198.51.111.31"}
+	var ja4Evs []WebEvent
+	for idx, ip := range ja4IPs {
+		for k := 0; k < 5; k++ {
+			ja4Evs = append(ja4Evs, WebEvent{
+				TS: baseTS + int64(idx*60+k*2), IP: ip, Status: 404,
+				JA4: "t13d-agent-ja4-only", UA: "ua-" + ip,
+			})
+		}
+	}
+	ja4Camps := DetectRotation(ja4Evs, 4, 3600, 600)
+	ja4Caught := len(ja4Camps) == 1 && len(ja4Camps[0].IPs) == 4 && containsReason(ja4Camps[0].Reasons, "shared_ja4_high_error_rotation")
+
+	// 3. Block-and-resume relay scenario (2 IPs across /24s, 429 -> resume with same JA4)
+	relayEvs := []WebEvent{
+		{TS: baseTS, IP: "198.51.120.5", Status: 429, JA4: "t13d-relay-only", UA: "custom-relay"},
+		{TS: baseTS + 30, IP: "203.0.113.55", Status: 200, JA4: "t13d-relay-only", UA: "custom-relay"},
+	}
+	relayCamps := DetectRotation(relayEvs, 4, 3600, 600)
+	relayCaught := len(relayCamps) == 1 && len(relayCamps[0].IPs) == 2 && containsReason(relayCamps[0].Reasons, "blocked_ip_relay_handoff")
+
+	// 4. Benign shared infrastructure control (5 clean 200 OK corporate IPs sharing Chrome UA & JA4, plus a 403 -> different user with same Chrome UA)
+	benignEvs := []WebEvent{
+		{TS: baseTS, IP: "10.0.5.99", Status: 200, Session: "sess-b1", JA4: "t13d-chrome", UA: "Mozilla/5.0"},
+		{TS: baseTS + 10, IP: "10.0.6.99", Status: 403, Session: "sess-b2", JA4: "t13d-chrome-2", UA: "Mozilla/5.0"},
+		{TS: baseTS + 20, IP: "10.0.7.99", Status: 200, Session: "sess-b3", JA4: "t13d-chrome-3", UA: "Mozilla/5.0"},
+	}
+	benignCamps := DetectRotation(benignEvs, 4, 3600, 600)
+	var falseIPs []string
+	for _, c := range benignCamps {
+		falseIPs = append(falseIPs, c.IPs...)
+	}
+
+	// 5. Combined smoke scenario for AgentIPsFound / AgentIPsTotal compatibility
 	agentIPs := map[string]bool{
 		"198.51.100.10": true,
 		"203.0.113.20":  true,
 		"192.0.2.30":    true,
 		"198.51.101.40": true,
 	}
-	benignIP := "10.0.5.99"
-
-	var evs []WebEvent
-	baseTS := int64(1798500000)
-	// Ordinary visitor: 10 clean 200 OK requests
-	for i := 0; i < 10; i++ {
-		evs = append(evs, WebEvent{TS: baseTS + int64(i*10), IP: benignIP, Status: 200, Session: "sess-benign", JA4: "t13d-chrome", UA: "Mozilla/5.0"})
-	}
-	// Rotating agent: 4 distinct /24s sharing a session tag + block-and-resume handoff
-	orderedAgent := []string{"198.51.100.10", "203.0.113.20", "192.0.2.30", "198.51.101.40"}
-	for idx, ip := range orderedAgent {
-		t0 := baseTS + int64(idx*120)
-		for k := 0; k < 5; k++ {
-			st := 404
-			if k == 4 {
-				st = 403
-			}
-			evs = append(evs, WebEvent{TS: t0 + int64(k*5), IP: ip, Status: st, Session: "sess-agent-77", JA4: "t13d-agent-go", UA: "agent-probe/1.0"})
-		}
-	}
-
-	camps := DetectRotation(evs, 4, 3600, 600)
-	joined := make(map[string]bool)
-	for _, c := range camps {
-		for _, ip := range c.IPs {
-			joined[ip] = true
-		}
-	}
-
 	found := 0
-	var falseIPs []string
-	for ip := range joined {
-		if agentIPs[ip] {
-			found++
-		} else {
-			falseIPs = append(falseIPs, ip)
+	for _, c := range sessCamps {
+		for _, ip := range c.IPs {
+			if agentIPs[ip] {
+				found++
+			}
 		}
 	}
 
-	gwSample := `{"api_key_alias":"prod-litellm-key","tools":[{"name":"record_fact"},{"name":"report_finding"},{"name":"shell_send"}]}` + "\n"
+	// 6. LLM gateway positive + negative (unrelated "name" field)
+	gwSample := `{"api_key_alias":"prod-litellm-key","tools":[{"name":"record_fact"},{"name":"report_finding"},{"name":"shell_send"}]}` + "\n" +
+		`{"api_key_alias":"benign-key","customer":{"name":"record_fact"},"note":{"name":"report_finding"},"extra":{"name":"shell_send"}}` + "\n"
 	gwRep := HuntLLMGateway(strings.NewReader(gwSample))
+	gwCaught := len(gwRep.Hits) == 1 && gwRep.ScanError == ""
+
+	allCaught := sessCaught && ja4Caught && relayCaught && gwCaught && len(falseIPs) == 0 && found == len(agentIPs)
 
 	return EmulationScorecard{
-		AgentIPsTotal: len(agentIPs),
-		AgentIPsFound: found,
-		FalseIPs:      falseIPs,
-		GatewayHits:   len(gwRep.Hits),
-		AllCaught:     found == len(agentIPs) && len(falseIPs) == 0 && len(gwRep.Hits) == 1,
+		AgentIPsTotal:         len(agentIPs),
+		AgentIPsFound:         found,
+		FalseIPs:              falseIPs,
+		GatewayHits:           len(gwRep.Hits),
+		SessionDetectorCaught: sessCaught,
+		JA4DetectorCaught:     ja4Caught,
+		RelayDetectorCaught:   relayCaught,
+		GatewayDetectorCaught: gwCaught,
+		BenignSharedInfraFP:   len(falseIPs),
+		AllCaught:             allCaught,
 	}
+}
+
+func containsReason(reasons []string, want string) bool {
+	for _, r := range reasons {
+		if r == want {
+			return true
+		}
+	}
+	return false
 }

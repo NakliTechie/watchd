@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/smtp"
 	"net/url"
@@ -24,52 +26,59 @@ func httpClient() *http.Client {
 	return &http.Client{Timeout: 5 * time.Second}
 }
 
-// enrichVerdict attaches a structured verdict, confidence score, and 1-line action hint to every alert.
+// enrichVerdict attaches a structured verdict, confidence score, evidentiary class, and 1-line action hint to every alert.
+// Severity, confidence, and evidentiary classification are kept independent: unclassified or heuristic
+// P0 rules default to SUSPICIOUS_VERIFY rather than CONFIRMED_HOSTILE.
 func enrichVerdict(ev *Event) {
-	if ev.Verdict != "" && ev.Confidence > 0 && ev.ActionHint != "" {
+	if ev.Verdict != "" && ev.Confidence > 0 && ev.EvidenceClass != "" && ev.ActionHint != "" {
 		return
 	}
 	id := ev.RuleID
 	switch {
 	case id == "CANARY-01":
-		setIfEmpty(ev, "CONFIRMED_HOSTILE", 100, "Honeypot canary key touched — guaranteed credential/DB leak. Block source IP and audit DB immediately.")
+		setIfEmpty(ev, "CONFIRMED_HOSTILE", 100, "CONFIRMED", "Honeypot canary key touched — guaranteed credential/DB leak. Block source IP and audit DB immediately.")
 	case strings.HasPrefix(id, "SPOOF-"):
-		setIfEmpty(ev, "CONFIRMED_HOSTILE", 99, "Active IP spoofing or load-balancer bypass. Verify X-Forwarded-For overwrite and firewall origin hosts.")
+		setIfEmpty(ev, "CONFIRMED_HOSTILE", 99, "CONFIRMED", "Active IP spoofing or load-balancer bypass. Verify X-Forwarded-For overwrite and firewall origin hosts.")
 	case strings.HasPrefix(id, "SQLI-"):
-		setIfEmpty(ev, "CONFIRMED_HOSTILE", 98, "SQL injection payload detected. Block source IP and inspect API endpoint and database logs immediately.")
-	case id == "HOST-04" || id == "HOST-05" || id == "HOST-06" || id == "HOST-07" || id == "HOST-08":
-		setIfEmpty(ev, "CONFIRMED_HOSTILE", 99, "Host-level compromise, persistence, or memory-scraping detected. Snapshot host and isolate immediately.")
+		setIfEmpty(ev, "CONFIRMED_HOSTILE", 98, "CONFIRMED", "SQL injection payload detected. Block source IP and inspect API endpoint and database logs immediately.")
+	case id == "HOST-04" || id == "HOST-05" || id == "HOST-06" || id == "HOST-07" || id == "HOST-08" || id == "HOST-23" || id == "HOST-28" || id == "HOST-36":
+		setIfEmpty(ev, "CONFIRMED_HOSTILE", 97, "CONFIRMED", "High-confidence host compromise, persistence, or IOC indicator detected. Snapshot host and investigate immediately.")
+	case id == "WATCHD-TAMPER":
+		setIfEmpty(ev, "CONFIRMED_HOSTILE", 95, "CONFIRMED", "Watcher tampering or unexpected shutdown detected. Verify host access and maintenance status immediately.")
 	case strings.HasPrefix(id, "IOC-") || id == "PERSIST-01" || id == "PERSIST-02" || id == "PERSIST-03" || id == "PERSIST-07" || id == "EGRESS-07":
-		setIfEmpty(ev, "CONFIRMED_HOSTILE", 97, "Known attacker IOC or persistence/phishing indicator. Block IP, revoke key/domain, and check recent audit logs.")
+		setIfEmpty(ev, "CONFIRMED_HOSTILE", 97, "CONFIRMED", "Known attacker IOC or persistence/phishing indicator. Block IP, revoke key/domain, and check recent audit logs.")
 	case id == "WEBHOOK-01":
-		setIfEmpty(ev, "CONFIRMED_HOSTILE", 92, "Suspicious webhook redirect detected. Verify destination URL with account owner and revert if unauthorised.")
+		setIfEmpty(ev, "CONFIRMED_HOSTILE", 92, "CONFIRMED", "Suspicious webhook redirect detected. Verify destination URL with account owner and revert if unauthorised.")
 	case id == "SMTP-02" || id == "SSH-02":
-		setIfEmpty(ev, "CONFIRMED_HOSTILE", 95, "Unauthorised SMTP/SSH login on sensitive account or from attacker IP. Reset credentials and terminate active session.")
-	case id == "EGRESS-08" || id == "PANEL-01" || id == "PANEL-02" || id == "DB-01" || id == "HOST-01" || id == "HOST-02":
+		setIfEmpty(ev, "CONFIRMED_HOSTILE", 95, "CONFIRMED", "Unauthorised SMTP/SSH login on sensitive account or from attacker IP. Reset credentials and terminate active session.")
+	case id == "EGRESS-08" || id == "PANEL-01" || id == "PANEL-02" || id == "DB-01" || id == "DB-02" || id == "DB-03" || id == "DB-04" || id == "DB-05" || id == "HOST-01" || id == "HOST-02" || id == "HOST-03":
+		conf := 80
 		if ev.Severity == "P0" {
-			setIfEmpty(ev, "CONFIRMED_HOSTILE", 92, "High-confidence exfiltration or takeover pattern. Block source IP, revoke session/key, and verify data scope.")
-		} else {
-			setIfEmpty(ev, "SUSPICIOUS_VERIFY", 78, "Confirm with Ops/DBA whether this is a legitimate bulk job; if not, block IP and rotate credentials.")
+			conf = 85
 		}
+		setIfEmpty(ev, "SUSPICIOUS_VERIFY", conf, "ANOMALY", "Confirm with Ops/DBA whether this is a legitimate bulk job or maintenance activity; if not, block IP and rotate credentials.")
 	case id == "TEST-ALERT":
-		setIfEmpty(ev, "INFO", 100, "Synthetic CLI test alert — no action required.")
+		setIfEmpty(ev, "INFO", 100, "INFO", "Synthetic CLI test alert — no action required.")
 	default:
 		if ev.Severity == "P0" {
-			setIfEmpty(ev, "CONFIRMED_HOSTILE", 90, "High-severity anomaly. Investigate immediately and block source IP if unrecognised.")
+			setIfEmpty(ev, "SUSPICIOUS_VERIFY", 82, "HEURISTIC", "High-severity heuristic detection. Verify process/source legitimacy before automated blocking.")
 		} else if ev.Severity == "P1" {
-			setIfEmpty(ev, "SUSPICIOUS_VERIFY", 75, "Verify if this IP belongs to a legitimate customer cron or internal job; allowlist if benign, otherwise block.")
+			setIfEmpty(ev, "SUSPICIOUS_VERIFY", 75, "HEURISTIC", "Verify if this activity belongs to a legitimate job or administrator; allowlist if benign, otherwise block.")
 		} else {
-			setIfEmpty(ev, "INFO", 50, "Low-priority informational event — review in daily digest.")
+			setIfEmpty(ev, "INFO", 50, "INFO", "Low-priority informational event — review in daily digest.")
 		}
 	}
 }
 
-func setIfEmpty(ev *Event, verdict string, conf int, hint string) {
+func setIfEmpty(ev *Event, verdict string, conf int, evidenceClass, hint string) {
 	if ev.Verdict == "" {
 		ev.Verdict = verdict
 	}
 	if ev.Confidence == 0 {
 		ev.Confidence = conf
+	}
+	if ev.EvidenceClass == "" {
+		ev.EvidenceClass = evidenceClass
 	}
 	if ev.ActionHint == "" {
 		ev.ActionHint = hint
@@ -152,7 +161,7 @@ func (s *EmailSink) Send(ctx context.Context, ev Event) error {
 			pass := os.Getenv(s.cfg.SMTPPassEnv)
 			auth = smtp.PlainAuth("", s.cfg.SMTPUser, pass, s.cfg.SMTPHost)
 		}
-		return smtp.SendMail(addr, auth, from, s.cfg.To, msg)
+		return sendSMTPContext(ctx, addr, s.cfg.SMTPHost, auth, from, s.cfg.To, msg)
 	}
 
 	// Generic HTTP Email API (SendGrid / standard JSON email API format)
@@ -369,6 +378,70 @@ func hmacSHA256(key []byte, data string) []byte {
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+func sendSMTPContext(ctx context.Context, addr, host string, auth smtp.Auth, from string, to []string, msg []byte) error {
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		deadline = time.Now().Add(6 * time.Second)
+	}
+	_ = conn.SetDeadline(deadline)
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
+
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		_ = conn.Close()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	defer c.Close()
+
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		if err := c.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+			return err
+		}
+	}
+	if auth != nil {
+		if err := c.Auth(auth); err != nil {
+			return err
+		}
+	}
+	if err := c.Mail(from); err != nil {
+		return err
+	}
+	for _, rcpt := range to {
+		if err := c.Rcpt(rcpt); err != nil {
+			return err
+		}
+	}
+	w, err := c.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(msg); err != nil {
+		_ = w.Close()
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return c.Quit()
 }
 
 func doOK(c *http.Client, req *http.Request) error {

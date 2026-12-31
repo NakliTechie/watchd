@@ -169,10 +169,10 @@ func Run(targets []string, indicators []Indicator) Report {
 		Hits:      []Hit{},
 	}
 
-	var scanReader func(name string, r io.Reader) error
-	scanReader = func(name string, r io.Reader) error {
+	var scanReader func(displayName, logicalName string, r io.Reader) error
+	scanReader = func(displayName, logicalName string, r io.Reader) error {
 		rep.FilesRead++
-		base := filepath.Base(name)
+		base := filepath.Base(logicalName)
 		// Filename indicators
 		for _, ind := range indicators {
 			if ind.Kind == "filename" && strings.EqualFold(base, ind.Value) {
@@ -180,7 +180,7 @@ func Run(targets []string, indicators []Indicator) Report {
 					Indicator:      ind.Value,
 					Tier:           ind.Tier,
 					Classification: ind.Tier,
-					File:           name,
+					File:           displayName,
 					Count:          1,
 				})
 			}
@@ -238,7 +238,7 @@ func Run(targets []string, indicators []Indicator) Report {
 					Indicator:      ind.Value,
 					Tier:           ind.Tier,
 					Classification: ind.Tier,
-					File:           name,
+					File:           displayName,
 					Count:          1,
 				})
 			}
@@ -251,7 +251,7 @@ func Run(targets []string, indicators []Indicator) Report {
 					Indicator:      ind.Value,
 					Tier:           ind.Tier,
 					Classification: ind.Tier,
-					File:           name,
+					File:           displayName,
 					Count:          a.boundary,
 					FirstSeen:      a.firstTS,
 					LastSeen:       a.lastTS,
@@ -261,7 +261,7 @@ func Run(targets []string, indicators []Indicator) Report {
 					Indicator:      ind.Value,
 					Tier:           ind.Tier,
 					Classification: "EMBEDDED_ONLY",
-					File:           name,
+					File:           displayName,
 					Count:          a.embedded,
 					FirstSeen:      a.firstTS,
 					LastSeen:       a.lastTS,
@@ -297,7 +297,7 @@ func Run(targets []string, indicators []Indicator) Report {
 					return
 				}
 				if hdr.Typeflag == tar.TypeReg {
-					if err := scanReader(path+"::"+hdr.Name, tr); err != nil {
+					if err := scanReader(path+"::"+hdr.Name, hdr.Name, tr); err != nil {
 						rep.NotRead = append(rep.NotRead, path+"::"+hdr.Name)
 					}
 				}
@@ -317,7 +317,7 @@ func Run(targets []string, indicators []Indicator) Report {
 				return
 			}
 			defer gz.Close()
-			if err := scanReader(path, gz); err != nil {
+			if err := scanReader(path, path, gz); err != nil {
 				rep.NotRead = append(rep.NotRead, path)
 			}
 			return
@@ -338,7 +338,7 @@ func Run(targets []string, indicators []Indicator) Report {
 					rep.NotRead = append(rep.NotRead, path+"::"+zf.Name)
 					continue
 				}
-				err = scanReader(path+"::"+zf.Name, rc)
+				err = scanReader(path+"::"+zf.Name, zf.Name, rc)
 				_ = rc.Close()
 				if err != nil {
 					rep.NotRead = append(rep.NotRead, path+"::"+zf.Name)
@@ -352,7 +352,7 @@ func Run(targets []string, indicators []Indicator) Report {
 			return
 		}
 		defer f.Close()
-		if err := scanReader(path, f); err != nil {
+		if err := scanReader(path, path, f); err != nil {
 			rep.NotRead = append(rep.NotRead, path)
 		}
 	}
