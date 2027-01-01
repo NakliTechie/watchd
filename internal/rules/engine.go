@@ -1014,27 +1014,28 @@ func (e *Engine) evalCustomRegexes(logType, line string) {
 	e.evalCustomRegexesWithFields(logType, line, "")
 }
 
-func (e *Engine) evalCustomRegexesWithFields(logType, line, userAgent string) {
+func (e *Engine) evalCustomRegexesWithFields(logType, line, userAgent string) []string {
 	b := e.bundle.Load()
 	if b == nil || len(b.RegexRules) == 0 {
-		return
+		return nil
 	}
 	list := b.byLogType[logType]
 	if list == nil {
 		list = b.byLogType["any"]
 	}
 	if len(list) == 0 {
-		return
+		return nil
 	}
 	if pf := b.preFilter[logType]; pf != nil {
 		if !pf.MatchString(line) {
-			return
+			return nil
 		}
 	} else if pfAny := b.preFilter["any"]; pfAny != nil && b.byLogType[logType] == nil {
 		if !pfAny.MatchString(line) {
-			return
+			return nil
 		}
 	}
+	var matchedIDs []string
 	for _, cr := range list {
 		target := line
 		if cr.Def.MatchField == "user_agent" {
@@ -1092,7 +1093,9 @@ func (e *Engine) evalCustomRegexesWithFields(logType, line, userAgent string) {
 			DedupKey: dedup,
 			Meta:     meta,
 		})
+		matchedIDs = append(matchedIDs, cr.Def.ID)
 	}
+	return matchedIDs
 }
 
 func (e *Engine) isTrustedLB(ipStr string) bool {

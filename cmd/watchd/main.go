@@ -182,6 +182,9 @@ func cmdRun(args []string) {
 	}
 
 	eng := rules.New(cfg, disp)
+	if cfg.RulesDir == "" && !cfg.Alert.Silent {
+		log.Printf("watchd: rules_dir is empty — running eBPF and stateful detectors only (set rules_dir to load external L7/Sigma signature rules)")
+	}
 	if loadErr := eng.InitialLoadError(); loadErr != nil && !cfg.Alert.Silent {
 		log.Printf("watchd starting degraded: failed to load initial rules_dir %q: %v", cfg.RulesDir, loadErr)
 	}

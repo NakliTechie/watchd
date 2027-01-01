@@ -18,11 +18,7 @@ var (
 	reForgottenPath = regexp.MustCompile(`(?i)/(?:provision|legacy|internal|admin|setup|debug|v0|migrate)(?:/|\?|$)`)
 	reBase64Token   = regexp.MustCompile(`[A-Za-z0-9+/]{16,}={0,2}`)
 	reUserIDParam   = regexp.MustCompile(`(?i)(?:user_id|userid|username|account_id|login)=([^&\s]+)`)
-	reAIConfigProbe = regexp.MustCompile(`(?i)/(?:\.claude/(?:\.credentials\.json|settings(?:\.local)?\.json)|\.claude\.json|\.config/claude/\.credentials\.json|\.codex/auth\.json|\.mcp\.json|\.cursor/(?:mcp\.json|rules/)|\.vscode/mcp\.json|\.gemini/(?:settings|oauth_creds)\.json)`)
-	reWebExploit    = regexp.MustCompile(`(?i)(?:/\.env(?:\.|$)|/\.git/(?:config|HEAD)|\.\./|\$\{jndi:|\{\{[^}]{1,32}\}\})`)
 	reAIReaderUA    = regexp.MustCompile(`(?i)(?:claude-user|claudebot|anthropic-ai|chatgpt-user|gptbot|perplexitybot|oai-searchbot|webfetch)`)
-	reRegistryWrite = regexp.MustCompile(`(?i)^/v2/[^/]+(?:/[^/]+)?/(?:blobs/uploads|manifests)(?:/|$)`)
-	reAOFWebProbe   = regexp.MustCompile(`(?i)(?:downloads/\.artex_probe_[0-9a-f]+/artex_probe\.txt|x-artex-auth|artex_token=)`)
 )
 
 // parseNginxCombined extracts ip, method, rawPath, status, and user-agent from a standard
@@ -110,7 +106,11 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 		tacticsThisReq = append(tacticsThisReq, t)
 	}
 
-	e.evalCustomRegexesWithFields("nginx_access", line, ua)
+	// Evaluate external hot-reloadable rules.d/ signatures (including default-web.json and Sigma packs)
+	// and feed matched rule IDs into CORR-MULTI-TACTIC correlation.
+	for _, rid := range e.evalCustomRegexesWithFields("nginx_access", line, ua) {
+		addReqTactic(rid)
+	}
 
 	// Parse clean URL path (without query) for safe alerting and path-only checks.
 	cleanPath := rawPath
@@ -208,67 +208,6 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 		e.recordAuthFailureRhythm(ip, "nginx_access", eventTime)
 	}
 
-	if strings.IndexByte(decodedPathOnly, '.') >= 0 && reAIConfigProbe.MatchString(decodedPathOnly) {
-		sev := "P1"
-		title := fmt.Sprintf("AI assistant credential/MCP config probe from %s on %s (HTTP %s)", ip, cleanPath, status)
-		if status == "200" && method != "HEAD" {
-			sev = "P0"
-			title = fmt.Sprintf("AI assistant credential/MCP config returned HTTP 200 to %s on %s — verify exposure and rotate tokens", ip, cleanPath)
-		}
-		e.disp.Emit(alert.Event{
-			RuleID:   "NGINX-AI-CONFIG-PROBE",
-			Severity: sev,
-			Title:    title,
-			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s ua=%q", ip, method, status, ua),
-			DedupKey: ip + "|aiconf|" + cleanPath + "|" + status,
-			Meta:     baseMeta(),
-		})
-		addReqTactic("ai_config_probe")
-	}
-
-	// Offensive framework reconnaissance URI / header marker probe
-	if reAOFWebProbe.MatchString(decodedPath) || strings.Contains(strings.ToLower(line), "x-artex-auth") {
-		e.disp.Emit(alert.Event{
-			RuleID:   "NGINX-AOF-PROBE",
-			Severity: "P0",
-			Title:    fmt.Sprintf("Agentic offensive framework probe from %s on %s (HTTP %s)", ip, cleanPath, status),
-			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s ua=%q", ip, method, status, ua),
-			DedupKey: ip + "|aofprobe|" + cleanPath,
-			Meta:     baseMeta(),
-		})
-		addReqTactic("aof_probe")
-	}
-
-	// Container registry write/upload probe (POST/PUT/PATCH /v2/*/blobs/uploads or /manifests)
-	if (method == "POST" || method == "PUT" || method == "PATCH") && strings.HasPrefix(decodedPathOnly, "/v2/") && reRegistryWrite.MatchString(decodedPathOnly) {
-		e.disp.Emit(alert.Event{
-			RuleID:   "NGINX-REGISTRY-WRITE",
-			Severity: "P0",
-			Title:    fmt.Sprintf("Unauthorized container registry write probe (%s %s) from %s (HTTP %s)", method, cleanPath, ip, status),
-			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s ua=%q", ip, method, status, ua),
-			DedupKey: ip + "|regwrite|" + cleanPath,
-			Meta:     baseMeta(),
-		})
-		addReqTactic("registry_write")
-	}
-
-	// Fast-path pre-filter: only run web-exploit regex when path/query contains '.', '{', or '$'
-	if strings.ContainsAny(decodedPath, ".{$") && reWebExploit.MatchString(decodedPath) {
-		sev := "P1"
-		if status == "200" && method != "HEAD" {
-			sev = "P0"
-		}
-		e.disp.Emit(alert.Event{
-			RuleID:   "NGINX-WEB-EXPLOIT",
-			Severity: sev,
-			Title:    fmt.Sprintf("Web exploit / secret-file probe from %s on %s (HTTP %s)", ip, cleanPath, status),
-			Details:  fmt.Sprintf("source=nginx_access ip=%s method=%s status=%s", ip, method, status),
-			DedupKey: ip + "|webexp|" + cleanPath + "|" + status,
-			Meta:     baseMeta(),
-		})
-		addReqTactic("web_exploit")
-	}
-
 	// Per-IP 4xx/5xx burst detector (bounded 1m time-bucket counter; zero work on 2xx/3xx)
 	if len(status) == 3 && (status[0] == '4' || status[0] == '5') {
 		count, admitted := e.trackRateSlice(e.nginx4xxTimes, ip, 1*time.Minute, eventTime)
@@ -288,17 +227,7 @@ func (e *Engine) ProcessNginxAccessLine(line string) {
 		}
 	}
 
-	if reBadUA.MatchString(ua) {
-		e.disp.Emit(alert.Event{
-			RuleID:   "NGINX-SCANNER-UA",
-			Severity: "P1",
-			Title:    fmt.Sprintf("Offensive scanner UA from %s on %s", ip, cleanPath),
-			Details:  fmt.Sprintf("source=nginx_access ip=%s status=%s ua=%q", ip, status, ua),
-			DedupKey: ip + "|ua",
-			Meta:     baseMeta(),
-		})
-		addReqTactic("scanner_ua")
-	} else if ua != "" && reAIReaderUA.MatchString(ua) && (reForgottenPath.MatchString(decodedPathOnly) || hadPriorTactic) {
+	if ua != "" && reAIReaderUA.MatchString(ua) && (reForgottenPath.MatchString(decodedPathOnly) || hadPriorTactic) {
 		sev := "P1"
 		if hadPriorTactic {
 			sev = "P0"

@@ -1,0 +1,41 @@
+{
+  "version": "default-web-20270101",
+  "regex_rules": [
+    {
+      "id": "NGINX-AI-CONFIG-PROBE",
+      "severity": "P1",
+      "title": "AI assistant credential or MCP config probe on web tier",
+      "log_type": "nginx_access",
+      "pattern": "(?i)/(?:\\.claude/(?:\\.credentials\\.json|settings(?:\\.local)?\\.json)|\\.claude\\.json|\\.config/claude/\\.credentials\\.json|\\.codex/auth\\.json|\\.mcp\\.json|\\.cursor/(?:mcp\\.json|rules/)|\\.vscode/mcp\\.json|\\.gemini/(?:settings|oauth_creds)\\.json)"
+    },
+    {
+      "id": "NGINX-AOF-PROBE",
+      "severity": "P0",
+      "title": "Agentic offensive framework reconnaissance URI or header probe",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:downloads/\\.artex_probe_[0-9a-f]+/artex_probe\\.txt|x-artex-auth|artex_token=)"
+    },
+    {
+      "id": "NGINX-REGISTRY-WRITE",
+      "severity": "P0",
+      "title": "Unauthorized container registry write/upload probe (/v2/*/blobs/uploads or /manifests)",
+      "log_type": "nginx_access",
+      "pattern": "(?i)\"(?:POST|PUT|PATCH) /v2/[^/\\s]+(?:/[^/\\s]+)?/(?:blobs/uploads|manifests)(?:/|\\?|\\s)"
+    },
+    {
+      "id": "NGINX-WEB-EXPLOIT",
+      "severity": "P1",
+      "title": "Web exploit or secret-file probe (/.env, /.git, traversal, JNDI/SSTI)",
+      "log_type": "nginx_access",
+      "pattern": "(?i)(?:/\\.env(?:\\.|\\s|\\?|$)|/\\.git/(?:config|HEAD)|\\.\\./|\\$\\{jndi:|\\{\\{[^}]{1,32}\\}\\})"
+    },
+    {
+      "id": "NGINX-SCANNER-UA",
+      "severity": "P1",
+      "title": "Offensive vulnerability scanner user-agent detected",
+      "log_type": "nginx_access",
+      "match_field": "user_agent",
+      "pattern": "(?i)(?:sqlmap|nikto|nuclei|wpscan|dirbuster|gobuster|ffuf|masscan|zgrab|acunetix|nessus|openvas|arachni|w3af|havij|commix)"
+    }
+  ]
+}

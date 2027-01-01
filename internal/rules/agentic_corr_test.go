@@ -58,6 +58,7 @@ func TestNginxAIReaderAndRegistryWriteAndMultiTactic(t *testing.T) {
 	cfg.Alert.MinSeverity = "P2"
 	cfg.Alert.Silent = true
 	cfg.Alert.AlertLogFile = logPath
+	cfg.RulesDir = "../../configs/rules.d"
 
 	disp, err := alert.NewDispatcher(cfg.Alert, "test-host")
 	if err != nil {
@@ -105,6 +106,7 @@ func TestFixedRhythmSprayDetection(t *testing.T) {
 	cfg.Alert.MinSeverity = "P2"
 	cfg.Alert.Silent = true
 	cfg.Alert.AlertLogFile = logPath
+	cfg.RulesDir = "../../configs/rules.d"
 
 	disp, err := alert.NewDispatcher(cfg.Alert, "test-host")
 	if err != nil {
@@ -137,11 +139,20 @@ func TestFixedRhythmSprayDetection(t *testing.T) {
 
 func TestExtensiveStressMixedWorkload(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "alerts.jsonl")
+	rulesDir := t.TempDir()
+	rawWeb, err := os.ReadFile("../../configs/rules.d/default-web.json")
+	if err != nil {
+		t.Fatalf("read default-web.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rulesDir, "default-web.json"), rawWeb, 0644); err != nil {
+		t.Fatalf("write default-web.json: %v", err)
+	}
 	cfg := config.Default()
 	cfg.Alert.CooldownSeconds = 300
 	cfg.Alert.MinSeverity = "P2"
 	cfg.Alert.Silent = true
 	cfg.Alert.AlertLogFile = logPath
+	cfg.RulesDir = rulesDir
 	cfg.Thresholds.MaxWindowMapEntries = 2000
 
 	disp, err := alert.NewDispatcher(cfg.Alert, "test-host")

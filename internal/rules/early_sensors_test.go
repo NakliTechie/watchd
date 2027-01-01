@@ -14,6 +14,7 @@ func TestNginxAccessAndSQLErrorLogSensors(t *testing.T) {
 	cfg.Alert.CooldownSeconds = 0
 	cfg.Alert.MinSeverity = "P2"
 	cfg.IOCs.AttackerIPs = []string{"203.0.113.55"}
+	cfg.RulesDir = "../../configs/rules.d"
 
 	disp, err := alert.NewDispatcher(cfg.Alert, "test-host")
 	if err != nil {

@@ -2,6 +2,11 @@
 
 `watchd` is a single static Go binary (`CGO_ENABLED=0`) that embeds a `21 KB` CO-RE eBPF ELF object (`internal/ebpfmon/watchd_sensors_bpfel.o`) loaded via pure-Go `cilium/ebpf`. It combines real-time kernel tracepoints, `/proc` host-integrity snapshots, streaming L7 log sensors, continuous threat-intelligence ingestion, offline forensic hunting, and hot-reloadable JSON rule bundles.
 
+## Binary vs. External Rules Boundary
+
+- **Inside the binary (changes only for kernel or engine updates):** CO-RE eBPF sensors, stateful behavioral detectors (sliding-window rate/spray/rhythm/correlation, DB spike monitors, FIM/egress/proc monitors, self-defense), and the `rules.d` / Sigma loader.
+- **Outside the binary in `rules.d/*.json` (updates daily with zero binary rebuilds):** All stateless L7 web signature rules (`configs/rules.d/default-web.json`), IOC bundles (`configs/rules.d/aof-iocs.json`), compiled Sigma packs, and `ward`-generated rules. Every matched `rules.d` rule automatically feeds into `CORR-MULTI-TACTIC` correlation. If `rules_dir` is empty on startup, `watchd` logs a warning and runs eBPF and stateful detectors only.
+
 ## Detection Layers
 
 1. **Kernel eBPF sensors (`internal/ebpfmon`, Linux `>= 5.8` with BTF):**
