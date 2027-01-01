@@ -10,3 +10,5 @@ bin/
 tmp/
 /plan
 .worktrees/
+configs/rules.d/linux-web-pack.json
+configs/rules.d/outpace-sigma.json
